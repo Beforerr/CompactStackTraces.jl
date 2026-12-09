@@ -1,0 +1,287 @@
+function _truncate_line(s::AbstractString, max_width)
+    max_width <= 0 && return String(s)
+    length(s) <= max_width && return String(s)
+    return max_width == 1 ? "…" : string(first(s, Int(max_width) - 1), "…")
+end
+
+function _validate_signatures(signatures)
+    if signatures !== :none && signatures !== :short && signatures !== :full
+        throw(ArgumentError("signatures must be :none, :short, or :full, got $(repr(signatures))"))
+    end
+    return signatures
+end
+
+"""
+    format_signature(frame::StackTraces.StackFrame; signatures=:short) -> String
+
+Format a `StackFrame`'s call signature:
+- `:none`: function name only (`_evaluate`)
+- `:short`: call signature with parametric type arguments stripped (`_evaluate(m::SphericalHarmonicModel, v::FrameVector)`)
+- `:full`: Julia's full `show_spec_linfo` signature
+"""
+function format_signature(frame::StackTraces.StackFrame; signatures = :short)
+    _validate_signatures(signatures)
+    fname = string(frame.func)
+    signatures === :none && return fname
+
+    try
+        full = sprint(io -> Base.StackTraces.show_spec_linfo(IOContext(io, :compact => true), frame))
+        return signatures === :full ? full : _strip_type_params(full)
+    catch e
+        e isa InterruptException && rethrow()
+        return fname
+    end
+end
+
+"""
+    format_stacktrace([io::IO], bt; kwargs...)
+
+Print (or return as `String` when `io` is omitted) a compact, filtered stacktrace.
+
+# Keyword Arguments
+- `max_frames = 8`: maximum frames to show (`< 0` for unlimited).
+- `signatures = :short`: `:none`, `:short`, or `:full`.
+- `max_width = 160`: per-line character cap (`<= 0` for unlimited).
+- `prefix = "  "`: leading indentation.
+- `root`, `home`, `drop_modules`, `keep_modules`, `keep_boundary`, `drop_inlined`, `drop_c`, `collapse_repeats`:
+  forwarded to `filter_stacktrace`.
+"""
+function format_stacktrace(
+    io::IO,
+    bt;
+    max_frames = 8,
+    signatures = :short,
+    max_width = 160,
+    prefix = "  ",
+    root = pwd(),
+    home = homedir(),
+    drop_modules = DEFAULT_DROP_MODULES,
+    keep_modules = (),
+    keep_boundary = true,
+    drop_inlined = false,
+    drop_c = true,
+    collapse_repeats = true,
+)
+    _validate_signatures(signatures)
+    cfg = _norm_path_config(root, home)
+    kept, n_hidden = _filter_frames(
+        bt;
+        max_frames,
+        cfg,
+        drop_modules,
+        keep_modules,
+        keep_boundary,
+        drop_inlined,
+        drop_c,
+        collapse_repeats,
+    )
+
+    for (idx, (frame, cnt)) in enumerate(kept)
+        sig = format_signature(frame; signatures)
+        m = _frame_module(frame)
+        mod_str = m === nothing ? "" : string(m, " ")
+        loc = _compact_path(string(frame.file), cfg)
+        line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
+        inlined_str = frame.inlined ? " [inlined]" : ""
+        rep_str = cnt > 1 ? string(" (×", cnt, ")") : ""
+        entry = string(prefix, "[", idx, "] ", sig, " @ ", mod_str, line_str, inlined_str, rep_str)
+        println(io, _truncate_line(entry, max_width))
+    end
+
+    if n_hidden > 0
+        noun = n_hidden == 1 ? "frame" : "frames"
+        println(io, _truncate_line(string(prefix, "… (", n_hidden, " ", noun, " hidden)"), max_width))
+    end
+    return nothing
+end
+
+function format_stacktrace(bt; kwargs...)
+    return sprint(io -> format_stacktrace(io, bt; kwargs...))
+end
+
+"""
+    format_error([io::IO], ex, bt=nothing; max_error_lines=15, max_width=160, kwargs...)
+    format_error([io::IO], exstack::Base.ExceptionStack; kwargs...)
+
+Print (or return as `String` when `io` is omitted) a compact exception message followed by
+a filtered stacktrace. Embedded stacktraces inside `showerror` output (such as
+`TaskFailedException` or `CompositeException`) are compacted with the same filtering options.
+"""
+function format_error(
+    io::IO,
+    @nospecialize(ex),
+    bt = nothing;
+    max_frames = 8,
+    signatures = :short,
+    max_error_lines = 15,
+    max_width = 160,
+    prefix = "  ",
+    root = pwd(),
+    home = homedir(),
+    drop_modules = DEFAULT_DROP_MODULES,
+    keep_modules = (),
+    keep_boundary = true,
+    drop_inlined = false,
+    drop_c = true,
+    collapse_repeats = true,
+)
+    _validate_signatures(signatures)
+    msg = sprint() do buf
+        ctx = IOContext(buf, :compact => true, :limit => true, :displaysize => (24, max_width > 0 ? max_width : 160))
+        showerror(ctx, ex)
+    end
+    compacted = compact_text(
+        msg;
+        max_frames,
+        max_error_lines,
+        max_width,
+        root,
+        home,
+        drop_modules,
+        keep_modules,
+        keep_boundary,
+        drop_inlined,
+        collapse_repeats,
+        strip_type_params = (signatures !== :full),
+    )
+    println(io, chomp(compacted))
+
+    if bt !== nothing
+        println(io, "Stacktrace:")
+        format_stacktrace(
+            io,
+            bt;
+            max_frames,
+            signatures,
+            max_width,
+            prefix,
+            root,
+            home,
+            drop_modules,
+            keep_modules,
+            keep_boundary,
+            drop_inlined,
+            drop_c,
+            collapse_repeats,
+        )
+    end
+    return nothing
+end
+
+function format_error(io::IO, exstack::Base.ExceptionStack; kwargs...)
+    isempty(exstack) && return nothing
+    for idx in length(exstack):-1:1
+        entry = exstack[idx]
+        idx < length(exstack) && println(io, "\ncaused by:")
+        format_error(io, entry.exception, entry.backtrace; kwargs...)
+    end
+    return nothing
+end
+
+function format_error(exstack::Base.ExceptionStack; kwargs...)
+    return sprint(io -> format_error(io, exstack; kwargs...))
+end
+
+function format_error(@nospecialize(ex), bt = nothing; kwargs...)
+    return sprint(io -> format_error(io, ex, bt; kwargs...))
+end
+
+"""
+    CompactError(exception, backtrace; kwargs...)
+
+Wrapper holding a caught exception and backtrace whose `text/plain` `Base.show` prints via
+`format_error`. Returned by `try_compact` so callers can inspect `.exception` / `.backtrace`
+without flooding terminal or agent output.
+"""
+struct CompactError{E, BT, KW <: NamedTuple}
+    exception::E
+    backtrace::BT
+    options::KW
+end
+
+CompactError(ex, bt; kwargs...) = CompactError(ex, bt, NamedTuple(kwargs))
+
+function Base.show(io::IO, ce::CompactError)
+    print(io, "CompactError(")
+    show(IOContext(io, :compact => true, :limit => true), ce.exception)
+    print(io, ")")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", ce::CompactError)
+    format_error(io, ce.exception, ce.backtrace; ce.options...)
+end
+
+"""
+    compact_err([io::IO=stderr], [exstack]; index=1, kwargs...)
+
+Print a compact error from `exstack` (default: `Base.current_exceptions()`, falling back to
+REPL `Main.err`). `index=1` selects the most recent exception.
+"""
+function compact_err(io::IO, exstack::Base.ExceptionStack; index = 1, kwargs...)
+    isempty(exstack) && (println(io, "No exception recorded."); return nothing)
+    pos = clamp(length(exstack) - index + 1, 1, length(exstack))
+    entry = exstack[pos]
+    format_error(io, entry.exception, entry.backtrace; kwargs...)
+    return nothing
+end
+
+compact_err(io::IO, ce::CompactError; kwargs...) = format_error(io, ce.exception, ce.backtrace; ce.options..., kwargs...)
+compact_err(exstack::Base.ExceptionStack; kwargs...) = compact_err(stderr, exstack; kwargs...)
+compact_err(ce::CompactError; kwargs...) = compact_err(stderr, ce; kwargs...)
+
+function compact_err(io::IO = stderr; index = 1, kwargs...)
+    exstack = Base.current_exceptions()
+    if isempty(exstack) && isdefined(Main, :err)
+        maybe = getfield(Main, :err)
+        if maybe isa Base.ExceptionStack
+            exstack = maybe
+        end
+    end
+    return compact_err(io, exstack; index, kwargs...)
+end
+
+"""
+    try_compact(f; kwargs...)
+
+Execute `f()`. On exception, return a `CompactError` instead of propagating an unfiltered trace.
+"""
+function try_compact(f; kwargs...)
+    try
+        return f()
+    catch e
+        e isa InterruptException && rethrow()
+        return CompactError(e, catch_backtrace(); kwargs...)
+    end
+end
+
+"""
+    @compact [kw=val ...] expr
+
+Evaluate `expr`; if it throws, return a `CompactError` (like `try_compact(() -> expr; ...)`
+without wrapping in a closure). Displays compactly in REPL / `repld` while keeping
+`.exception` and `.backtrace` inspectable.
+"""
+macro compact(args...)
+    isempty(args) && throw(ArgumentError("@compact requires an expression"))
+    expr = args[end]
+    kws = Expr[]
+    for a in args[1:(end - 1)]
+        if !(a isa Expr && a.head === :(=) && length(a.args) == 2 && a.args[1] isa Symbol)
+            throw(ArgumentError("@compact options must be `key=value` pairs, got $(repr(a))"))
+        end
+        push!(kws, Expr(:kw, a.args[1], esc(a.args[2])))
+    end
+    errsym = gensym(:err)
+    catch_body = Expr(
+        :block,
+        Expr(:&&, Expr(:call, GlobalRef(Base, :isa), errsym, GlobalRef(Base, :InterruptException)), Expr(:call, GlobalRef(Base, :rethrow))),
+        Expr(
+            :call,
+            CompactError,
+            Expr(:parameters, kws...),
+            errsym,
+            Expr(:call, GlobalRef(Base, :catch_backtrace)),
+        ),
+    )
+    return Expr(:try, esc(expr), errsym, catch_body)
+end
