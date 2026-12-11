@@ -1,10 +1,12 @@
+const _ANSI_ESCAPE_RE = r"\e(?:\[[0-9;?]*[ -/]*[@-~]|\][^\a\e]*(?:\a|\e\\))"
 const _STACKTRACE_HEADER_RE = r"^(\s*)Stacktrace:\s*$"
 const _FRAME_HEADER_RE = r"^\s*(?:([┌├└│╭╰])\s*)?\[(\d+)\]\s*(.*)$"
 const _FRAME_LOC_RE = r"^\s*(?:[│└╰]\s*)?@\s*(.+)$"
 const _FRAME_INLINE_SPLIT_RE = r"^(.*?)\s+@\s+(.+)$"
 const _FRAME_MOD_LOC_RE = r"^(?:([A-Za-z_][A-Za-z0-9_.#]*)\s+)?(\S.*)$"
-const _FRAME_REPEAT_RE = r"^\s*[│└╰]\s*[─-]*\s*repeat(?:ed|s)\s+(\d+)\s+times\s*$"
+const _FRAME_REPEAT_RE = r"^\s*[│└╰]\s*[─-]*\s*repeat(?:ed|s)\s+(\d+)\s+times?\s*$"
 const _FRAME_SIG_REPEAT_RE = r"\s+\(repeat(?:s|ed)\s+(\d+)\s+times?\)\s*$"
+const _FRAME_OLD_REPEAT_RE = r"^\s*---\s*the last (?:(\d+) lines are|line is) repeated (\d+) more times?\s*---\s*$"
 const _FRAME_HIDDEN_RE = r"^\s*…\s*\((\d+)\s+frames?\s+hidden\)\s*$"
 
 mutable struct _ParsedFrame
@@ -69,7 +71,27 @@ function _strip_type_params(sig::AbstractString)
             write(out, c)
         end
     end
-    return String(take!(out))
+    return replace(String(take!(out)), r"(?:\s+where\s*)+$" => "")
+end
+
+function _strip_signature_args(sig::AbstractString)
+    s = _strip_type_params(sig)
+    if startswith(s, '(')
+        depth = 0
+        for (i, c) in pairs(s)
+            if c == '('
+                depth += 1
+            elseif c == ')'
+                depth -= 1
+                if depth == 0
+                    return s[1:i]
+                end
+            end
+        end
+        return s
+    end
+    idx = findfirst('(', s)
+    return idx === nothing ? s : s[1:prevind(s, idx)]
 end
 
 function _flush_omitted!(out::Vector{String}, err_omitted::Int, max_width)
@@ -81,11 +103,10 @@ function _flush_omitted!(out::Vector{String}, err_omitted::Int, max_width)
 end
 
 """
-    compact_text(str; max_frames=8, max_error_lines=15, max_width=160, root=pwd(),
-                 drop_modules=DEFAULT_DROP_MODULES, keep_modules=(),
-                 strip_type_params=true) -> String
+    compact_text(str; max_frames=8, max_error_lines=15, max_width=160, signatures=:short,
+                 root=pwd(), drop_modules=DEFAULT_DROP_MODULES, keep_modules=()) -> String
 
-Compact already-rendered Julia error and stacktrace text (for example `Test.Error` strings
+Compact rendered Julia error and stacktrace text (for example `Test.Error` strings
 or captured subprocess output) using the same path contraction, module filtering, and frame
 capping rules as `format_error`.
 """
@@ -94,15 +115,17 @@ function compact_text(
     max_frames = 8,
     max_error_lines = 15,
     max_width = 160,
+    signatures = :short,
     root = pwd(),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
-    strip_type_params = true,
 )
+    _validate_signatures(signatures)
     cfg = _norm_path_config(root, homedir())
     drop_mods = _norm_modules(drop_modules)
     keep_mods = _norm_modules(keep_modules)
-    lines = split(String(str), '\n')
+    s = replace(replace(String(str), _ANSI_ESCAPE_RE => ""), "\r\n" => "\n")
+    lines = split(s, '\n')
     out = String[]
 
     i = 1
@@ -186,6 +209,21 @@ function compact_text(
                     continue
                 end
 
+                orm = match(_FRAME_OLD_REPEAT_RE, l)
+                if orm !== nothing
+                    cycle_len = orm.captures[1] === nothing ? 1 : parse(Int, orm.captures[1])
+                    more_n = parse(Int, orm.captures[2])
+                    if !isempty(frames)
+                        start_idx = max(1, length(frames) - cycle_len + 1)
+                        for k in start_idx:length(frames)
+                            frames[k].count += more_n
+                        end
+                    end
+                    cycle_start = 0
+                    i += 1
+                    continue
+                end
+
                 hd = match(_FRAME_HIDDEN_RE, l)
                 if hd !== nothing
                     pre_hidden += parse(Int, hd.captures[1])
@@ -241,7 +279,13 @@ function compact_text(
             end
 
             for (idx, (fr, loc)) in enumerate(kept)
-                sig = strip_type_params ? _strip_type_params(fr.sig) : fr.sig
+                sig = if signatures === :none
+                    _strip_signature_args(fr.sig)
+                elseif signatures === :short
+                    _strip_type_params(fr.sig)
+                else
+                    fr.sig
+                end
                 mod_part = fr.mod === nothing ? "" : string(fr.mod, " ")
                 loc_part = isempty(loc) ? "" : string(" @ ", mod_part, loc)
                 inlined_str = fr.inlined ? " [inlined]" : ""

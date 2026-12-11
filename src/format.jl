@@ -120,7 +120,7 @@ function format_error(
         root,
         drop_modules,
         keep_modules,
-        strip_type_params = (signatures !== :full),
+        signatures,
     )
     println(io, chomp(compacted))
 

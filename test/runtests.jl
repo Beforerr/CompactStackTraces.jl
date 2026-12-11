@@ -409,6 +409,38 @@ end
         @test occursin("para 1 line 1", mp_out)
         @test !occursin("para 2 line 1", mp_out)
         @test occursin("4 error lines omitted)", mp_out)
+
+        # ANSI-colored stacktraces, CRLF endings, where-clause stripping, signatures (:none/:short/:full), and legacy repeats.
+        bt_color = try
+            _recurse_throw(2)
+        catch
+            catch_backtrace()
+        end
+        raw_ansi = sprint(io -> Base.show_backtrace(IOContext(io, :color => true), bt_color))
+        ansi_out = compact_text(raw_ansi; root = dirname(@__DIR__))
+        @test !occursin('\e', ansi_out)
+        @test occursin("[1] _recurse_throw(n::Int64)", ansi_out)
+        @test occursin("hidden)", ansi_out)
+
+        old_rep = "ErrorException: boom\r\nStacktrace:\r\n  [1] f(x::T) where {T<:Real}\r\n    @ MyPkg ~/proj/src/a.jl:1\r\n  [2] (::_MyFunctor{Int, String})(y::Float64)\r\n    @ MyPkg ~/proj/src/a.jl:2\r\n--- the last 2 lines are repeated 4 more times ---\r\n"
+        old_short = compact_text(old_rep; root = proj_root)
+        @test !occursin('\r', old_short)
+        @test occursin("[1] f(x::T) @ MyPkg src/a.jl:1 (×5)", old_short)
+        @test !occursin("where", old_short)
+        @test occursin("[2] (::_MyFunctor)(y::Float64) @ MyPkg src/a.jl:2 (×5)", old_short)
+
+        old_full = compact_text(old_rep; root = proj_root, signatures = :full)
+        @test occursin("where {T<:Real}", old_full)
+        @test occursin("_MyFunctor{Int, String}", old_full)
+
+        old_none = compact_text(old_rep; root = proj_root, signatures = :none)
+        @test occursin("[1] f @ MyPkg src/a.jl:1 (×5)", old_none)
+        @test occursin("[2] (::_MyFunctor) @ MyPkg src/a.jl:2 (×5)", old_none)
+
+        # OSC 8 terminal hyperlinks and singular legacy repeat lines.
+        osc_rep = "ErrorException: link\nStacktrace:\n  [1] f(x::Int)\n    @ MyPkg \e]8;;file:///Users/u/proj/src/a.jl\e\\~/proj/src/a.jl:12\e]8;;\e\\\n--- the last line is repeated 1 more time ---\n"
+        osc_out = compact_text(osc_rep; root = proj_root)
+        @test !occursin('\e', osc_out) && occursin("[1] f(x::Int) @ MyPkg src/a.jl:12 (×2)", osc_out)
     end
 
     @testset "CompactTestSet" begin
