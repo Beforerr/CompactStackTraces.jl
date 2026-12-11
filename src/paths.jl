@@ -218,12 +218,9 @@ function compact_paths_in_text(str; root = pwd())
     return _compact_paths_in_text(str, _norm_path_config(root, homedir()))
 end
 
-function _is_under_root(file, cfg::_PathConfig)
+function _is_under_root(s, expanded, cfg)
     isempty(cfg.root) && return false
-    s = replace(string(file), '\\' => '/')
     isempty(s) && return false
-    expanded = _expand_tilde(s, cfg)
-
     _strip_root_prefix(expanded, cfg) !== nothing && return true
     (startswith(expanded, "/") || occursin(r"^[A-Za-z]:/", expanded)) && return false
 
@@ -234,6 +231,13 @@ function _is_under_root(file, cfg::_PathConfig)
         return startswith(cand_real, root_canon * "/")
     end
     return false
+end
+
+function _is_depot_dev_path(expanded, cfg)
+    for d in cfg.depots
+        startswith(expanded, d * "/dev/") && return true
+    end
+    return occursin(r"(?:^|/)\.julia/dev/", expanded)
 end
 
 const _SELF_SRC_DIR = let d = normpath(joinpath(@__DIR__))

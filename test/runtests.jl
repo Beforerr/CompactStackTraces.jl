@@ -163,6 +163,25 @@ end
         end
         @test filter_stacktrace(exst; root = dirname(@__DIR__))[1].func === :_recurse_throw
         @test isempty(filter_stacktrace(Base.current_exceptions()))
+
+        # Priority capping: throw site > project/interactive > depot dev/ > dep boundary > other dep.
+        sf = StackTraces.StackFrame
+        st_prio = [
+            sf(:dep_throw, Symbol("/u/.julia/packages/DepPkg/AbC12/src/a.jl"), 1),
+            sf(:dep_mid, Symbol("/u/.julia/packages/DepPkg/AbC12/src/b.jl"), 2),
+            sf(:dep_entry, Symbol("/u/.julia/packages/DepPkg/AbC12/src/c.jl"), 3),
+            sf(:dev_call, Symbol("~/.julia/dev/DevPkg/src/dev.jl"), 4),
+            sf(:proj_call, Symbol("/proj/src/user.jl"), 5),
+            sf(:repl_top, Symbol("REPL[1]"), 6),
+            sf(:nb_top, Symbol("In[1]"), 7),
+        ]
+        names(k; kw...) = [f.func for f in filter_stacktrace(st_prio; root = "/proj", max_frames = k, kw...)]
+        @test isempty(names(0))
+        @test names(3) == [:dep_throw, :proj_call, :repl_top]
+        @test names(4) == [:dep_throw, :proj_call, :repl_top, :nb_top]
+        @test names(5) == [:dep_throw, :dev_call, :proj_call, :repl_top, :nb_top]
+        @test names(6) == [:dep_throw, :dep_entry, :dev_call, :proj_call, :repl_top, :nb_top]
+        @test names(-1; keep_modules = :DepPkg) == [:dep_throw, :dep_mid, :dep_entry, :proj_call, :repl_top, :nb_top]
         @test isempty(filter_stacktrace(Base.ExceptionStack(Any[(exception = ErrorException("x"), backtrace = nothing)])))
     end
 
@@ -401,6 +420,18 @@ end
         osc_rep = "ErrorException: link\nStacktrace:\n  [1] f(x::Int)\n    @ MyPkg \e]8;;file:///Users/u/proj/src/a.jl\e\\~/proj/src/a.jl:12\e]8;;\e\\\n--- the last line is repeated 1 more time ---\n"
         osc_out = compact_text(osc_rep; root = proj_root)
         @test !occursin('\e', osc_out) && occursin("[1] f(x::Int) @ MyPkg src/a.jl:12 (×2)", osc_out)
+
+        # Priority capping
+        deep_dep = """
+        ErrorException: deep
+        Stacktrace:
+          [1] dep_throw() @ DepPkg ~/.julia/packages/DepPkg/AbC12/src/a.jl:1
+          [2] dep_mid() @ DepPkg ~/.julia/packages/DepPkg/AbC12/src/b.jl:2
+          [3] dep_entry() @ DepPkg ~/.julia/packages/DepPkg/AbC12/src/c.jl:3
+          [4] user_call() @ MyPkg ~/proj/src/user.jl:10
+        """
+        deep_out = compact_text(deep_dep; root = proj_root, max_frames = 3)
+        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [2] dep_entry() @ DepPkg DepPkg/src/c.jl:3\n  [3] user_call() @ MyPkg src/user.jl:10\n  … (1 frame hidden)", deep_out)
     end
 
     @testset "CompactTestSet" begin

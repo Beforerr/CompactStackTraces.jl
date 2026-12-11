@@ -191,10 +191,12 @@ end
 
 function _filter_parsed_frames(frames, pre_hidden::Int, cfg::_PathConfig, opts::_Options)
     kept = Tuple{_ParsedFrame, String}[]
+    kept_prio = _FramePriority[]
     hidden = pre_hidden
     for (idx, fr) in enumerate(frames)
         compacted_file = _compact_path(fr.raw_file, cfg)
-        if idx > 1 && !_should_keep_frame(fr.raw_file, fr.mod, _is_under_root(fr.raw_file, cfg), cfg, opts, compacted_file)
+        priority = _frame_priority(fr.raw_file, cfg)
+        if idx > 1 && !_should_keep_frame(fr.raw_file, fr.mod, priority == _Project, cfg, opts, compacted_file)
             hidden += fr.count
             continue
         end
@@ -208,15 +210,10 @@ function _filter_parsed_frames(frames, pre_hidden::Int, cfg::_PathConfig, opts::
             end
         end
         push!(kept, (fr, loc))
+        push!(kept_prio, priority)
     end
 
-    if opts.max_frames >= 0 && length(kept) > opts.max_frames
-        for (fr, _) in kept[(opts.max_frames + 1):end]
-            hidden += fr.count
-        end
-        resize!(kept, opts.max_frames)
-    end
-
+    hidden += _cap_kept_frames!(kept, kept_prio, opts.max_frames, x -> x[1].count)
     return kept, hidden
 end
 

@@ -102,7 +102,22 @@ function _same_frame(a::StackTraces.StackFrame, b::StackTraces.StackFrame)
     return a.func === b.func && a.file === b.file && a.line == b.line
 end
 
-function _should_keep_frame(file, mod, is_under_root, cfg, opts, loc = nothing)
+const _INTERACTIVE_FILE_RE = r"^(?:REPL|In)\[\d+\]$"
+
+# Declaration order determines which frames survive a cap.
+@enum _FramePriority::UInt8 _ThrowSite _Project _Dev _Boundary _Other
+
+_is_interactive_file(s) = occursin(_INTERACTIVE_FILE_RE, s)
+
+function _frame_priority(file, cfg)
+    s = replace(file, '\\' => '/')
+    expanded = _expand_tilde(s, cfg)
+    (_is_interactive_file(s) || _is_under_root(s, expanded, cfg)) && return _Project
+    _is_depot_dev_path(expanded, cfg) && return _Dev
+    return _Other
+end
+
+function _should_keep_frame(file, mod, is_project, cfg, opts, loc = nothing)
     if mod isa Module
         mod_name = nameof(mod)
         root_mod = nameof(Base.moduleroot(mod))
@@ -118,20 +133,56 @@ function _should_keep_frame(file, mod, is_under_root, cfg, opts, loc = nothing)
 
     (mod_name in opts.keep_modules || root_mod in opts.keep_modules) && return true
     (mod_name in opts.drop_modules || root_mod in opts.drop_modules) && return false
-    is_under_root && return true
+    is_project && return true
     isempty(opts.keep_modules) || return false
 
     # Bare runtime filenames such as broadcast.jl have no module or path prefix.
     return root_mod !== nothing || occursin('/', file) || occursin('\\', file)
 end
 
+# Rank the call immediately above a user frame ahead of other dependencies.
+# Select by tier, then compact in call order.
+function _cap_kept_frames!(kept, priority, max_frames, count_fn)
+    n = length(kept)
+    (max_frames < 0 || n <= max_frames) && return 0
+    if max_frames == 0
+        hidden = sum(count_fn, kept; init = 0)
+        empty!(kept)
+        return hidden
+    end
+
+    priority[1] = _ThrowSite
+    for i in 2:n
+        if priority[i] in (_Project, _Dev) && priority[i - 1] == _Other
+            priority[i - 1] = _Boundary
+        end
+    end
+    selected = falses(n)
+    remaining = max_frames
+    for tier in instances(_FramePriority)
+        remaining == 0 && break
+        for i in eachindex(priority)
+            remaining == 0 && break
+            priority[i] == tier || continue
+            selected[i] = true
+            remaining -= 1
+        end
+    end
+
+    hidden = sum(count_fn(kept[i]) for i in 1:n if !selected[i]; init = 0)
+    keepat!(kept, selected)
+    return hidden
+end
+
 function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, opts::_Options)
     kept = Tuple{StackTraces.StackFrame, Int}[]
+    kept_prio = _FramePriority[]
     n_hidden = 0
 
     for (idx, frame) in enumerate(st)
         file = string(frame.file)
-        if idx > 1 && !_should_keep_frame(file, Base.parentmodule(frame), _is_under_root(file, cfg), cfg, opts)
+        priority = _frame_priority(file, cfg)
+        if idx > 1 && !_should_keep_frame(file, Base.parentmodule(frame), priority == _Project, cfg, opts)
             n_hidden += 1
             continue
         end
@@ -139,16 +190,11 @@ function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, op
             kept[end] = (kept[end][1], kept[end][2] + 1)
         else
             push!(kept, (frame, 1))
+            push!(kept_prio, priority)
         end
     end
 
-    if opts.max_frames >= 0 && length(kept) > opts.max_frames
-        for (_, cnt) in kept[(opts.max_frames + 1):end]
-            n_hidden += cnt
-        end
-        resize!(kept, opts.max_frames)
-    end
-
+    n_hidden += _cap_kept_frames!(kept, kept_prio, opts.max_frames, last)
     return kept, n_hidden
 end
 
@@ -159,10 +205,12 @@ Filter a raw `backtrace()`, `StackTrace`, or `Base.ExceptionStack` to the frames
 relevant to user code, dropping C frames and collapsing consecutive identical frames.
 
 # Keyword Arguments
-- `max_frames = 8`: maximum frames to retain (`< 0` for unlimited).
+- `max_frames = 8`: maximum frames to retain (`< 0` for unlimited); capping prioritizes
+  the throw site, project/interactive files, depot `dev/` packages, and dependency boundary frames.
 - `root = pwd()`: files under `root` are kept unless excluded by `drop_modules`.
 - `drop_modules = DEFAULT_DROP_MODULES`: module names (`Symbol` or `Module`) to exclude (matches root or leaf module).
-- `keep_modules = ()`: if non-empty, only keep frames under `root` or these modules (`Symbol` or `Module`).
+- `keep_modules = ()`: if non-empty, restrict callers to project files, interactive
+  inputs and the listed modules (`Symbol` or `Module`). Listed modules override `drop_modules`.
 """
 function filter_stacktrace(@nospecialize(bt); kwargs...)
     haskey(kwargs, :signatures) && throw(ArgumentError("unknown option :signatures for filter_stacktrace"))
