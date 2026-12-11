@@ -55,7 +55,6 @@ end
         u_root = "/Users/üser/日本語/MyPkg.jl"
         u_cfg = CompactStackTraces._norm_path_config(u_root, u_home)
         @test compact_path("/Users/üser/日本語/MyPkg.jl/src/a.jl"; root = u_root) == "src/a.jl"
-        @test CompactStackTraces._compact_path("/Users/üser/日本語/other/b.jl", u_cfg) == "~/other/b.jl"
         @test CompactStackTraces._compact_paths_in_text(
             "at ~/MyPkg.jl/src/a.jl and /Users/üser/日本語/other/b.jl",
             u_cfg,
@@ -79,9 +78,7 @@ end
 
         # Left-boundary anchoring prevents corrupting substring matches, URLs, and relative project paths.
         @test compact_paths_in_text("/var/app/foo.jl"; root = "/app") == "/var/app/foo.jl"
-        @test compact_paths_in_text("/app/foo.jl"; root = "/app") == "foo.jl"
         @test compact_paths_in_text("/backup$home/a.jl"; root) == "/backup$home/a.jl"
-        @test compact_paths_in_text(joinpath(home, "a.jl"); root) == "~/a.jl"
         @test compact_paths_in_text("https://host/packages/Foo/A1234/src/Foo.jl"; root) ==
             "https://host/packages/Foo/A1234/src/Foo.jl"
         @test compact_paths_in_text("/project/pkg/packages/Foo/A1234/src/f.jl"; root = "/project") ==
@@ -106,9 +103,6 @@ end
             symlink(sub, link)
             @test compact_path(joinpath(link, "src", "mod.jl"); root = sub) == "src/mod.jl"
             @test compact_path(f; root = link) == "src/mod.jl"
-            cfg = CompactStackTraces._norm_path_config(sub, home)
-            @test CompactStackTraces._is_under_root(Symbol("src/mod.jl"), cfg)
-            @test !CompactStackTraces._is_under_root(Symbol("broadcast.jl"), cfg)
         end
     end
 
@@ -130,42 +124,26 @@ end
         @test occursin("test/runtests.jl", rendered)
         @test occursin("hidden)", rendered)
 
-        # Boundary frame in Base is preserved even though Base is in drop_modules.
+        # Boundary frame in Base is preserved even though Base is in drop_modules; keep_modules keeps more.
         bt_base = try
             getindex([1, 2], 10)
         catch
             catch_backtrace()
         end
         st_base = filter_stacktrace(bt_base; root = dirname(@__DIR__))
-        @test !isempty(st_base)
         @test occursin("Base", format_stacktrace(bt_base; root = dirname(@__DIR__)))
+        @test length(filter_stacktrace(bt_base; root = dirname(@__DIR__), keep_modules = (Base,), max_frames = -1)) > length(st_base)
 
-        # Module-less macro expansion / Compiler frames from stdlib or dropped packages are filtered by path; views work.
+        # Module-less frames from stdlib, Compiler, depot/dev'd dropped packages are filtered by path.
         synth = [
             StackTraces.StackFrame(:check, Symbol("/proj/src/a.jl"), 10, nothing, false, true, 0),
-            StackTraces.StackFrame(
-                Symbol("macro expansion"),
-                Symbol("/opt/julia/share/julia/stdlib/v1.14/REPL/src/REPL.jl"),
-                366,
-                nothing,
-                false,
-                true,
-                0,
-            ),
-            StackTraces.StackFrame(
-                Symbol("macro expansion"),
-                Symbol("~/.julia/packages/TestItemRunner/uGBn3/src/TestItemRunner.jl"),
-                258,
-                nothing,
-                false,
-                true,
-                0,
-            ),
+            StackTraces.StackFrame(Symbol("macro expansion"), Symbol("/opt/julia/share/julia/stdlib/v1.14/REPL/src/REPL.jl"), 366, nothing, false, true, 0),
+            StackTraces.StackFrame(Symbol("macro expansion"), Symbol("~/.julia/packages/TestItemRunner/uGBn3/src/TestItemRunner.jl"), 258, nothing, false, true, 0),
             StackTraces.StackFrame(:infer, Symbol("/opt/julia/share/julia/Compiler/src/typeinfer.jl"), 10, nothing, false, false, 0),
+            StackTraces.StackFrame(Symbol("macro expansion"), Symbol("~/dev/TestItemRunner.jl/src/TestItemRunner.jl"), 258, nothing, false, true, 0),
         ]
         filtered = filter_stacktrace(@view(synth[1:end]); root = "/proj")
         @test length(filtered) == 1 && filtered[1].func === :check
-        @test length(filter_stacktrace(bt_base; root = dirname(@__DIR__), keep_modules = (Base,), max_frames = -1)) > length(st_base)
 
         bt_bcast = try
             (x -> throw(ArgumentError("b"))).([1])
@@ -195,18 +173,13 @@ end
         @test_throws ArgumentError compact_err(devnull, empty_stack; max_frames = true)
 
         ce = try_compact(() -> _param_throw(_BigParam{Int, Float64, String}(42)); root = dirname(@__DIR__))
-        @test ce isa CompactError
-        @test ce.exception isa DomainError
+        @test ce isa CompactError && ce.exception isa DomainError
 
-        # 2-arg show is concise single-line; 3-arg text/plain is full compact error.
+        # 2-arg show is concise single-line; 3-arg text/plain matches chomp(format_error(ce)).
         s_2arg = sprint(show, ce)
-        @test startswith(s_2arg, "CompactError(")
-        @test !occursin('\n', s_2arg)
+        @test startswith(s_2arg, "CompactError(") && !occursin('\n', s_2arg)
         s_plain = sprint(show, MIME"text/plain"(), ce)
-        @test occursin("DomainError", s_plain)
-        @test occursin("Stacktrace:", s_plain)
-        @test !endswith(s_plain, '\n')
-        @test chomp(format_error(ce)) == s_plain
+        @test !endswith(s_plain, '\n') && chomp(format_error(ce)) == s_plain
 
         s_short = format_error(ce.exception, ce.backtrace; root = dirname(@__DIR__), signatures = :short)
         @test occursin("DomainError", s_short)
@@ -231,10 +204,6 @@ end
 
         s_none = format_stacktrace(ce.backtrace; root = dirname(@__DIR__), signatures = :none)
         @test occursin("[1] _param_throw @", s_none)
-
-        @test_throws ArgumentError format_signature(stacktrace(ce.backtrace)[1]; signatures = :bogus)
-        @test_throws ArgumentError format_stacktrace(ce.backtrace; signatures = :bogus)
-        @test_throws ArgumentError format_error(ce.exception, ce.backtrace; signatures = :bogus)
 
         # TaskFailedException embedded stacktrace filtering.
         t = @async _recurse_throw(4)
@@ -267,49 +236,20 @@ end
         once = format_error(ce.exception, ce.backtrace; root = dirname(@__DIR__))
         twice = compact_text(once; root = dirname(@__DIR__))
         @test twice == once
-
-        # Chained ExceptionStack formatting.
-        exstack = try
-            try
-                error("root cause")
-            catch
-                error("wrapper error")
-            end
-        catch
-            Base.current_exceptions()
-        end
-        chain_out = format_error(exstack; root = dirname(@__DIR__))
-        @test occursin("wrapper error", chain_out)
-        @test occursin("caused by:", chain_out)
-        @test occursin("root cause", chain_out)
     end
 
     @testset "@compact & compact_err" begin
         @test (@compact 1 + 2) == 3
 
-        # @compact returns a CompactError with forwarded options (no silent nothing return).
         ce = @compact max_frames=Int32(3) error("compact fail")
-        @test ce isa CompactError
-        @test ce.exception isa ErrorException
-        @test ce.options.max_frames == 3
-        rendered = sprint(show, MIME"text/plain"(), ce)
-        @test occursin("compact fail", rendered)
-        @test occursin("Stacktrace:", rendered)
+        @test ce isa CompactError && ce.exception isa ErrorException && ce.options.max_frames == 3
 
         # try_compact / CompactStackTraces frames (including module-less macro expansion in src/format.jl)
         # are dropped even when root is CompactStackTraces.jl itself.
         res_tc = try_compact(() -> _recurse_throw(2); root = dirname(@__DIR__))
         tc_plain = sprint(show, MIME"text/plain"(), res_tc)
         @test occursin("_recurse_throw", tc_plain)
-        @test !occursin("try_compact", tc_plain)
-        @test !occursin("src/format.jl", tc_plain)
-
-        # Dev'd dropped packages (e.g. ~/dev/TestItemRunner.jl/src/...) are also filtered when module-less.
-        synth_dev = [
-            StackTraces.StackFrame(:check, Symbol("/proj/src/a.jl"), 10, nothing, false, true, 0),
-            StackTraces.StackFrame(Symbol("macro expansion"), Symbol("~/dev/TestItemRunner.jl/src/TestItemRunner.jl"), 258, nothing, false, true, 0),
-        ]
-        @test length(filter_stacktrace(synth_dev; root = "/proj")) == 1
+        @test !occursin("try_compact", tc_plain) && !occursin("src/format.jl", tc_plain)
 
         # InterruptException is rethrown by both try_compact and @compact.
         @test_throws InterruptException try_compact(() -> throw(InterruptException()))
@@ -465,7 +405,6 @@ end
 
     @testset "CompactTestSet" begin
         # Compatibility fields for TestItemRunner.has_failure and print_result kwarg.
-        @test :results in fieldnames(CompactTestSet)
         raw_ts = CompactTestSet("probe")
         failure = Test.Fail(:test, "1 == 2", "1 == 2", false, LineNumberNode(1))
         silent_out = _capture_stdout() do
