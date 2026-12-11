@@ -1,12 +1,16 @@
-struct _PathConfig
-    root::String
-    root_real::String
-    home::String
-    home_real::String
-    depots::Vector{String}
+struct _TextPatterns
     root_res::Vector{Regex}
     depot_res::Vector{Regex}
     home_res::Vector{Regex}
+end
+
+mutable struct _PathConfig
+    const root::String
+    const root_real::String
+    const home::String
+    const home_real::String
+    const depots::Vector{String}
+    text_res::Union{Nothing, _TextPatterns}
 end
 
 _norm_dir(p::AbstractString) = rstrip(replace(String(p), '\\' => '/'), '/')
@@ -45,29 +49,31 @@ function _norm_path_config(root::AbstractString, home::AbstractString)
         end
     end
 
+    return _PathConfig(r, r_real, h, h_real, depots, nothing)
+end
+
+_dir_pattern(path) = Regex(_LEFT_BOUNDARY * _escape_path_regex(path) * raw"[/\\]" * _PATH_TAIL)
+
+function _ensure_text_patterns!(cfg::_PathConfig)::_TextPatterns
+    cached = cfg.text_res
+    cached !== nothing && return cached
     root_res = Regex[]
-    if !isempty(r)
-        push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(r) * raw"[/\\]" * _PATH_TAIL))
-        if !isempty(h) && startswith(r, h * "/")
-            rtilde = string("~/", chopprefix(r, h * "/"))
-            push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(rtilde) * raw"[/\\]" * _PATH_TAIL))
-        end
-    end
-    if !isempty(r_real)
-        push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(r_real) * raw"[/\\]" * _PATH_TAIL))
-        if !isempty(h_real) && startswith(r_real, h_real * "/")
-            rtilde = string("~/", chopprefix(r_real, h_real * "/"))
-            push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(rtilde) * raw"[/\\]" * _PATH_TAIL))
-        end
-    end
-
-    depot_res = [Regex(_LEFT_BOUNDARY * _escape_path_regex(d) * raw"[/\\]packages[/\\]([^/\\\s]+)[/\\][^/\\\s]+[/\\]" * _PATH_TAIL) for d in depots]
-
+    depot_res = Regex[]
     home_res = Regex[]
-    !isempty(h) && push!(home_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(h) * raw"[/\\]" * _PATH_TAIL))
-    !isempty(h_real) && push!(home_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(h_real) * raw"[/\\]" * _PATH_TAIL))
-
-    return _PathConfig(r, r_real, h, h_real, depots, root_res, depot_res, home_res)
+    for (root, home) in ((cfg.root, cfg.home), (cfg.root_real, cfg.home_real))
+        isempty(home) || push!(home_res, _dir_pattern(home))
+        isempty(root) && continue
+        push!(root_res, _dir_pattern(root))
+        if !isempty(home) && startswith(root, home * "/")
+            push!(root_res, _dir_pattern(string("~/", chopprefix(root, home * "/"))))
+        end
+    end
+    for d in cfg.depots
+        push!(depot_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(d) * raw"[/\\]packages[/\\]([^/\\\s]+)[/\\][^/\\\s]+[/\\]" * _PATH_TAIL))
+    end
+    pats = _TextPatterns(root_res, depot_res, home_res)
+    cfg.text_res = pats
+    return pats
 end
 
 function _expand_tilde(s::AbstractString, cfg::_PathConfig)
@@ -175,12 +181,14 @@ end
 function _compact_paths_in_text(str::AbstractString, cfg::_PathConfig)
     s = String(str)
     has_bs = occursin('\\', s)
+    (has_bs || occursin('/', s)) || return s
+    pats = _ensure_text_patterns!(cfg)
 
-    for re in cfg.root_res
+    for re in pats.root_res
         s = _replace_path_matches(s, re, "", has_bs)
     end
 
-    for re in cfg.depot_res
+    for re in pats.depot_res
         s = _replace_path_matches(s, re, nothing, has_bs)
     end
 
@@ -190,7 +198,7 @@ function _compact_paths_in_text(str::AbstractString, cfg::_PathConfig)
     s = _replace_path_matches(s, _TEXT_BASE_RE, "base/", has_bs)
     s = _replace_path_matches(s, _TEXT_COMPILER_RE, nothing, has_bs)
 
-    for re in cfg.home_res
+    for re in pats.home_res
         s = _replace_path_matches(s, re, "~/", has_bs)
     end
     return s
