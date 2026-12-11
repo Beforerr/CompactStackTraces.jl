@@ -24,6 +24,15 @@ struct _MyFunctor{A, B}
 end
 (f::_MyFunctor)(y::Float64) = throw(ArgumentError("functor: $(f.bias + y)"))
 
+function _capture_stdout(f)
+    mktemp() do _, io
+        redirect_stdout(f, io)
+        flush(io)
+        seekstart(io)
+        read(io, String)
+    end
+end
+
 @testset "CompactStackTraces" begin
     @testset "compact_path & compact_paths_in_text" begin
         root = "/Users/dev/MyPkg.jl"
@@ -448,64 +457,48 @@ end
         # Compatibility fields for TestItemRunner.has_failure and print_result kwarg.
         @test :results in fieldnames(CompactTestSet)
         raw_ts = CompactTestSet("probe")
-        @test raw_ts.results === raw_ts.inner.results
-        silent_out = mktemp() do _, io
-            redirect_stdout(io) do
-                Test.record(raw_ts, Test.Fail(:test, "1 == 2", "1 == 2", false, nothing, LineNumberNode(1), false); print_result = false)
-            end
-            flush(io)
-            seekstart(io)
-            read(io, String)
+        failure = Test.Fail(:test, "1 == 2", "1 == 2", false, LineNumberNode(1))
+        silent_out = _capture_stdout() do
+            Test.record(raw_ts, failure; print_result = false)
         end
         @test isempty(silent_out)
-        @test length(raw_ts.results) == 1
+        @test only(raw_ts.results) === failure
 
-        # Passing testset (including nested) and option inheritance.
-        inherited_opts = Ref{NamedTuple}()
-        overridden_opts = Ref{NamedTuple}()
-        ts = @testset CompactTestSet max_frames=3 signatures=:none "outer" begin
-            @test 1 + 1 == 2
-            @testset "child_inherit" begin
-                inherited_opts[] = Test.get_testset().options
-                @test true
+        ts = @testset CompactTestSet max_frames=3 signatures=:none failfast=true "outer" begin
+            @testset CompactTestSet max_frames=5 "child" begin
+                child = Test.get_testset()
+                @test child.options.max_frames == 5
+                @test child.options.signatures === :none
+                @test child.inner.failfast
             end
-            @testset CompactTestSet max_frames=5 "child_override" begin
-                overridden_opts[] = Test.get_testset().options
-                @test true
-            end
+            @test CompactTestSet("default"; failfast = nothing).inner.failfast
+            @test !CompactTestSet("override"; failfast = false).inner.failfast
         end
         @test ts isa Test.DefaultTestSet
-        @test inherited_opts[].max_frames == 3
-        @test inherited_opts[].signatures === :none
-        @test overridden_opts[].max_frames == 5
-        @test overridden_opts[].signatures === :none
+
+        @test_throws ArgumentError CompactTestSet("bad"; signatures = :bogus)
+        @test_throws MethodError CompactTestSet("bad"; bogus_opt = 1)
     end
 end
 
 # Top-level CompactTestSet test (outside outer @testset so get_testset_depth() == 0).
 let
-    threw = false
-    out = mktemp() do _, io
-        redirect_stdout(io) do
-            try
-                @testset CompactTestSet max_frames=3 "failing" begin
-                    @test 1 == 2
-                    @testset "nested_failing" begin
-                        @test _recurse_throw(2) == 0
-                    end
-                end
-            catch e
-                threw = e isa Test.TestSetException
+    out = _capture_stdout() do
+        @test_throws Test.TestSetException @testset CompactTestSet signatures=:none "outer" begin
+            @test 1 == 2
+            @testset "inherited" begin
+                @test _recurse_throw(2) == 0
+            end
+            @testset CompactTestSet signatures=:short "overridden" begin
+                @test _recurse_throw(2) == 0
             end
         end
-        flush(io)
-        seekstart(io)
-        read(io, String)
     end
-    @assert threw "Expected top-level CompactTestSet to throw TestSetException"
-    @assert occursin("failing:", out)
-    @assert occursin("nested_failing:", out)
-    @assert occursin("_recurse_throw", out)
+    @assert occursin("outer:", out)
+    inherited, overridden = split(out, "overridden:"; limit = 2)
+    @assert occursin("inherited:", inherited)
+    @assert occursin("[1] _recurse_throw @", inherited)
+    @assert occursin("_recurse_throw(n::Int64)", overridden)
     @assert occursin("Test Summary:", out)
     @assert !occursin("stdlib/Test/src/Test.jl", out)
 end
