@@ -238,7 +238,7 @@ const _SELF_SRC_DIR_REAL = isdir(_SELF_SRC_DIR) ? _norm_dir(realpath(_SELF_SRC_D
 
 function _infer_root_mod_from_path(loc::AbstractString, raw_file::AbstractString = "", cfg::Union{_PathConfig, Nothing} = nothing)
     startswith(loc, "base/") && return :Base
-    startswith(loc, "Compiler/") && return :Core
+    startswith(loc, "Compiler/") && return :Compiler
     startswith(loc, "JuliaLowering/") && return :Base
     m = match(r"^stdlib/([^/]+)/", loc)
     m !== nothing && return Symbol(m.captures[1])

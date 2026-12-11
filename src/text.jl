@@ -100,6 +100,8 @@ function compact_text(
     strip_type_params = true,
 )
     cfg = _norm_path_config(root, homedir())
+    drop_mods = _norm_modules(drop_modules)
+    keep_mods = _norm_modules(keep_modules)
     lines = split(String(str), '\n')
     out = String[]
 
@@ -212,8 +214,8 @@ function compact_text(
                     mod_name,
                     root_mod,
                     has_path_sep,
-                    drop_modules,
-                    keep_modules,
+                    drop_modules = drop_mods,
+                    keep_modules = keep_mods,
                 )
                 if !keep
                     hidden += fr.count

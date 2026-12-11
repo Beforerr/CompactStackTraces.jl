@@ -1,5 +1,6 @@
 const DEFAULT_DROP_MODULES = (
     :Core,
+    :Compiler,
     :Base,
     :Test,
     :TestItemRunner,
@@ -10,26 +11,22 @@ const DEFAULT_DROP_MODULES = (
     :CompactStackTraces,
 )
 
+function _norm_modules(mods)
+    all(x -> x isa Symbol, mods) && return mods
+    return Symbol[m isa Module ? nameof(m) : m for m in mods]
+end
+
 function _to_stacktrace(bt)
-    if bt isa Vector{StackTraces.StackFrame}
-        return filter(f -> !f.from_c, bt)
+    if isnothing(bt)
+        return StackTraces.StackFrame[]
+    elseif bt isa AbstractVector{StackTraces.StackFrame}
+        return StackTraces.StackFrame[f for f in bt if !f.from_c]
     elseif bt isa Base.ExceptionStack
         isempty(bt) && return StackTraces.StackFrame[]
         return _to_stacktrace(bt[end].backtrace)
     else
         return StackTraces.stacktrace(bt, false)
     end
-end
-
-function _frame_module(frame::StackTraces.StackFrame)
-    linfo = frame.linfo
-    if linfo isa Core.MethodInstance
-        def = linfo.def
-        return def isa Module ? def : def.module
-    elseif linfo isa Method
-        return linfo.module
-    end
-    return nothing
 end
 
 function _root_module_name(m::Union{Module, Nothing})
@@ -55,7 +52,8 @@ function _should_keep_frame(;
     )
     in_keep && return true
 
-    if root_mod !== nothing && root_mod in drop_modules
+    if (mod_name !== nothing && mod_name in drop_modules) ||
+       (root_mod !== nothing && root_mod in drop_modules)
         return false
     end
 
@@ -77,7 +75,7 @@ function _keep_frame(
     keep_modules,
 )
     is_under_root = _is_under_root(frame.file, cfg)
-    m = _frame_module(frame)
+    m = Base.parentmodule(frame)
     mod_name = m === nothing ? nothing : nameof(m)
     root_mod = _root_module_name(m)
     fstr = string(frame.file)
@@ -105,6 +103,8 @@ function _filter_frames(
     keep_modules = (),
 )
     st = _to_stacktrace(bt)
+    drop_mods = _norm_modules(drop_modules)
+    keep_mods = _norm_modules(keep_modules)
     kept = Tuple{StackTraces.StackFrame, Int}[]
     n_hidden = 0
 
@@ -112,8 +112,8 @@ function _filter_frames(
         is_kept = idx == 1 || _keep_frame(
             frame;
             cfg,
-            drop_modules,
-            keep_modules,
+            drop_modules = drop_mods,
+            keep_modules = keep_mods,
         )
         if !is_kept
             n_hidden += 1
@@ -145,8 +145,8 @@ relevant to user code, dropping C frames and collapsing consecutive identical fr
 # Keyword Arguments
 - `max_frames = 8`: maximum frames to retain (`< 0` for unlimited).
 - `root = pwd()`: files under `root` are kept unless excluded by `drop_modules`.
-- `drop_modules = DEFAULT_DROP_MODULES`: root module names (`Symbol`) to exclude.
-- `keep_modules = ()`: if non-empty, only keep frames under `root` or these modules.
+- `drop_modules = DEFAULT_DROP_MODULES`: module names (`Symbol` or `Module`) to exclude (matches root or leaf module).
+- `keep_modules = ()`: if non-empty, only keep frames under `root` or these modules (`Symbol` or `Module`).
 """
 function filter_stacktrace(bt; kwargs...)
     kept, _ = _filter_frames(bt; kwargs...)

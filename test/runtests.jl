@@ -134,7 +134,7 @@ end
         @test !isempty(st_base)
         @test occursin("Base", format_stacktrace(bt_base; root = dirname(@__DIR__)))
 
-        # Module-less macro expansion frames from stdlib/REPL or dropped packages are filtered by path.
+        # Module-less macro expansion / Compiler frames from stdlib or dropped packages are filtered by path; views work.
         synth = [
             StackTraces.StackFrame(:check, Symbol("/proj/src/a.jl"), 10, nothing, false, true, 0),
             StackTraces.StackFrame(
@@ -155,10 +155,30 @@ end
                 true,
                 0,
             ),
+            StackTraces.StackFrame(:infer, Symbol("/opt/julia/share/julia/Compiler/src/typeinfer.jl"), 10, nothing, false, false, 0),
         ]
-        filtered = filter_stacktrace(synth; root = "/proj")
-        @test length(filtered) == 1
-        @test filtered[1].func === :check
+        filtered = filter_stacktrace(@view(synth[1:end]); root = "/proj")
+        @test length(filtered) == 1 && filtered[1].func === :check
+        @test length(filter_stacktrace(bt_base; root = dirname(@__DIR__), keep_modules = (Base,), max_frames = -1)) > length(st_base)
+
+        bt_bcast = try
+            (x -> throw(ArgumentError("b"))).([1])
+        catch
+            catch_backtrace()
+        end
+        @test occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (), max_frames = -1))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base.Broadcast,), max_frames = -1))
+        @test !occursin("Base", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base, Core, Test), max_frames = -1))
+
+        # ExceptionStack input (non-empty, empty, and nothing backtrace).
+        exst = try
+            _recurse_throw(1)
+        catch
+            Base.current_exceptions()
+        end
+        @test filter_stacktrace(exst; root = dirname(@__DIR__))[1].func === :_recurse_throw
+        @test isempty(filter_stacktrace(Base.current_exceptions()))
+        @test isempty(filter_stacktrace(Base.ExceptionStack(Any[(exception = ErrorException("x"), backtrace = nothing)])))
     end
 
     @testset "format_signature, format_error & CompactError" begin

@@ -66,7 +66,7 @@ function format_stacktrace(
 
     for (idx, (frame, cnt)) in enumerate(kept)
         sig = format_signature(frame; signatures)
-        m = _frame_module(frame)
+        m = Base.parentmodule(frame)
         mod_str = m === nothing ? "" : string(m, " ")
         loc = _compact_path(string(frame.file), cfg)
         line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
