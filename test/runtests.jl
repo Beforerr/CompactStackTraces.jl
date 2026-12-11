@@ -189,6 +189,11 @@ end
     end
 
     @testset "format_signature, format_error & CompactError" begin
+        empty_stack = Base.current_exceptions()
+        @test_throws ArgumentError format_error(empty_stack; root = 42)
+        @test_throws ArgumentError format_error(empty_stack; bogus = true)
+        @test_throws ArgumentError compact_err(devnull, empty_stack; max_frames = true)
+
         ce = try_compact(() -> _param_throw(_BigParam{Int, Float64, String}(42)); root = dirname(@__DIR__))
         @test ce isa CompactError
         @test ce.exception isa DomainError
@@ -383,6 +388,11 @@ end
         @test !occursin("NoisyMod", filtered_sl)
         @test occursin("[2] caller(::Int64) @ MyPkg src/b.jl:12", filtered_sl)
         @test occursin("1 frame hidden", filtered_sl)
+
+        drops = Iterators.Stateful([:NoisyMod])
+        captured = CompactError(ErrorException(single_line), nothing; root = proj_root, drop_modules = drops)
+        @test !occursin("NoisyMod", format_error(captured))
+        @test sprint(io -> format_error(io, captured)) == format_error(captured)
 
         # keep_modules works identically in compact_text.
         kept_mod = compact_text(

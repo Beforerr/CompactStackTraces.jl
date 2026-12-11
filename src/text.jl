@@ -94,27 +94,8 @@ function _strip_signature_args(sig::AbstractString)
     return idx === nothing ? s : s[1:prevind(s, idx)]
 end
 
-"""
-    compact_text(str; max_frames=8, signatures=:short, root=pwd(),
-                 drop_modules=DEFAULT_DROP_MODULES, keep_modules=()) -> String
-
-Compact rendered Julia error and stacktrace text (for example `Test.Error` strings
-or captured subprocess output) using the same path contraction, module filtering, and frame
-capping rules as `format_error`.
-"""
-function compact_text(
-    str::AbstractString;
-    max_frames = 8,
-    signatures = :short,
-    root = pwd(),
-    drop_modules = DEFAULT_DROP_MODULES,
-    keep_modules = (),
-)
-    _validate_signatures(signatures)
-    cfg = _norm_path_config(root, homedir())
-    drop_mods = _norm_modules(drop_modules)
-    keep_mods = _norm_modules(keep_modules)
-    s = replace(replace(String(str), _ANSI_ESCAPE_RE => ""), "\r\n" => "\n")
+function _compact_text(raw_str::String, cfg::_PathConfig, opts::_Options)
+    s = replace(replace(raw_str, _ANSI_ESCAPE_RE => ""), "\r\n" => "\n")
     lines = split(s, '\n')
     out = String[]
 
@@ -234,14 +215,8 @@ function compact_text(
                 root_mod = fr.mod === nothing ? _infer_root_mod_from_path(compacted_file, fr.raw_file, cfg) : Symbol(first(split(fr.mod, '.')))
                 has_path_sep = occursin('/', fr.raw_file) || occursin('\\', fr.raw_file)
 
-                keep = idx == 1 || _should_keep_frame(;
-                    is_under_root,
-                    mod_name,
-                    root_mod,
-                    has_path_sep,
-                    drop_modules = drop_mods,
-                    keep_modules = keep_mods,
-                )
+                keep = idx == 1 ||
+                    _should_keep_frame(is_under_root, mod_name, root_mod, has_path_sep, opts)
                 if !keep
                     hidden += fr.count
                     continue
@@ -258,17 +233,17 @@ function compact_text(
                 push!(kept, (fr, loc))
             end
 
-            if max_frames >= 0 && length(kept) > max_frames
-                for (fr, _) in kept[(max_frames + 1):end]
+            if opts.max_frames >= 0 && length(kept) > opts.max_frames
+                for (fr, _) in kept[(opts.max_frames + 1):end]
                     hidden += fr.count
                 end
-                resize!(kept, max_frames)
+                resize!(kept, opts.max_frames)
             end
 
             for (idx, (fr, loc)) in enumerate(kept)
-                sig = if signatures === :none
+                sig = if opts.signatures === :none
                     _strip_signature_args(fr.sig)
-                elseif signatures === :short
+                elseif opts.signatures === :short
                     _strip_type_params(fr.sig)
                 else
                     fr.sig
@@ -292,4 +267,17 @@ function compact_text(
     end
 
     return join(out, '\n')
+end
+
+"""
+    compact_text(str; max_frames=8, signatures=:short, root=pwd(),
+                 drop_modules=DEFAULT_DROP_MODULES, keep_modules=()) -> String
+
+Compact rendered Julia error and stacktrace text (for example `Test.Error` strings
+or captured subprocess output) using the same path contraction, module filtering, and frame
+capping rules as `format_error`.
+"""
+function compact_text(str::AbstractString; kwargs...)
+    opts, root = _options(kwargs, "compact_text")
+    return _compact_text(String(str), _norm_path_config(root, homedir()), opts)
 end

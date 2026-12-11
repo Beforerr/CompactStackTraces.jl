@@ -1,26 +1,3 @@
-function _validate_signatures(signatures)
-    if signatures !== :none && signatures !== :short && signatures !== :full
-        throw(ArgumentError("signatures must be :none, :short, or :full, got $(repr(signatures))"))
-    end
-    return signatures
-end
-
-function _validate_options(@nospecialize(opts::NamedTuple), caller::String)
-    for k in keys(opts)
-        k in _OPTION_KEYS || throw(ArgumentError("unknown option :$k for $caller"))
-    end
-    haskey(opts, :signatures) && _validate_signatures(opts.signatures)
-    if haskey(opts, :max_frames) && (!(opts.max_frames isa Integer) || opts.max_frames isa Bool)
-        throw(ArgumentError("max_frames must be an Integer for $caller, got $(repr(opts.max_frames))"))
-    end
-    if haskey(opts, :root) && !(opts.root isa AbstractString)
-        throw(ArgumentError("root must be an AbstractString for $caller, got $(repr(opts.root))"))
-    end
-    haskey(opts, :drop_modules) && _norm_modules(opts.drop_modules)
-    haskey(opts, :keep_modules) && _norm_modules(opts.keep_modules)
-    return opts
-end
-
 """
     format_signature(frame::StackTraces.StackFrame; signatures=:short) -> String
 
@@ -43,37 +20,11 @@ function format_signature(frame::StackTraces.StackFrame; signatures = :short)
     end
 end
 
-"""
-    format_stacktrace([io::IO], bt; kwargs...)
-
-Print (or return as `String` when `io` is omitted) a compact, filtered stacktrace.
-
-# Keyword Arguments
-- `max_frames = 8`: maximum frames to show (`< 0` for unlimited).
-- `signatures = :short`: `:none`, `:short`, or `:full`.
-- `root`, `drop_modules`, `keep_modules`: forwarded to `filter_stacktrace`.
-"""
-function format_stacktrace(
-    io::IO,
-    bt;
-    max_frames = 8,
-    signatures = :short,
-    root = pwd(),
-    drop_modules = DEFAULT_DROP_MODULES,
-    keep_modules = (),
-)
-    _validate_signatures(signatures)
-    cfg = _norm_path_config(root, homedir())
-    kept, n_hidden = _filter_frames(
-        bt;
-        max_frames,
-        cfg,
-        drop_modules,
-        keep_modules,
-    )
+function _write_stacktrace(@nospecialize(io), st, cfg, opts)
+    kept, n_hidden = _filter_frames(st, cfg, opts)
 
     for (idx, (frame, cnt)) in enumerate(kept)
-        sig = format_signature(frame; signatures)
+        sig = format_signature(frame; signatures = opts.signatures)
         m = Base.parentmodule(frame)
         mod_str = m === nothing ? "" : string(m, " ")
         loc = _compact_path(string(frame.file), cfg)
@@ -90,8 +41,39 @@ function format_stacktrace(
     return nothing
 end
 
-function format_stacktrace(bt; kwargs...)
+"""
+    format_stacktrace([io::IO], bt; kwargs...)
+
+Print (or return as `String` when `io` is omitted) a compact, filtered stacktrace.
+
+# Keyword Arguments
+- `max_frames = 8`: maximum frames to show (`< 0` for unlimited).
+- `signatures = :short`: `:none`, `:short`, or `:full`.
+- `root`, `drop_modules`, `keep_modules`: forwarded to `filter_stacktrace`.
+"""
+function format_stacktrace(@nospecialize(io::IO), @nospecialize(bt); kwargs...)
+    opts, root = _options(kwargs, "format_stacktrace")
+    cfg = _norm_path_config(root, homedir())
+    return _write_stacktrace(io, _to_stacktrace(bt), cfg, opts)
+end
+
+function format_stacktrace(@nospecialize(bt); kwargs...)
     return sprint(io -> format_stacktrace(io, bt; kwargs...))
+end
+
+function _write_error(@nospecialize(io), @nospecialize(ex), @nospecialize(bt), cfg, opts)
+    msg = sprint() do buf
+        ctx = IOContext(buf, :compact => true, :limit => true, :displaysize => (24, 160))
+        showerror(ctx, ex)
+    end
+    compacted = _compact_text(msg, cfg, opts)
+
+    println(io, chomp(compacted))
+    if bt !== nothing
+        println(io, "Stacktrace:")
+        _write_stacktrace(io, _to_stacktrace(bt), cfg, opts)
+    end
+    return nothing
 end
 
 """
@@ -103,63 +85,33 @@ Print (or return as `String` when `io` is omitted) a compact exception message f
 a filtered stacktrace. Embedded stacktraces inside `showerror` output (such as
 `TaskFailedException` or `CompositeException`) are compacted with the same filtering options.
 """
-function format_error(
-    io::IO,
-    @nospecialize(ex),
-    bt = nothing;
-    max_frames = 8,
-    signatures = :short,
-    root = pwd(),
-    drop_modules = DEFAULT_DROP_MODULES,
-    keep_modules = (),
-)
-    _validate_signatures(signatures)
-    msg = sprint() do buf
-        ctx = IOContext(buf, :compact => true, :limit => true, :displaysize => (24, 160))
-        showerror(ctx, ex)
-    end
-    compacted = compact_text(
-        msg;
-        max_frames,
-        root,
-        drop_modules,
-        keep_modules,
-        signatures,
-    )
-    println(io, chomp(compacted))
-
-    if bt !== nothing
-        println(io, "Stacktrace:")
-        format_stacktrace(
-            io,
-            bt;
-            max_frames,
-            signatures,
-            root,
-            drop_modules,
-            keep_modules,
-        )
-    end
-    return nothing
+function format_error(@nospecialize(io::IO), @nospecialize(ex), @nospecialize(bt) = nothing; kwargs...)
+    opts, root = _options(kwargs, "format_error")
+    return _write_error(io, ex, bt, _norm_path_config(root, homedir()), opts)
 end
 
-function format_error(io::IO, exstack::Base.ExceptionStack; kwargs...)
-    _validate_options(NamedTuple(kwargs), "format_error")
+function format_error(@nospecialize(ex), @nospecialize(bt) = nothing; kwargs...)
+    return sprint(io -> format_error(io, ex, bt; kwargs...))
+end
+
+function format_error(@nospecialize(io::IO), exstack::Base.ExceptionStack; kwargs...)
+    opts, root = _options(kwargs, "format_error")
     isempty(exstack) && return nothing
+    return _write_exstack(io, exstack, root, opts)
+end
+
+function _write_exstack(@nospecialize(io), exstack, root, opts)
+    cfg = _norm_path_config(root, homedir())
     for idx in length(exstack):-1:1
         entry = exstack[idx]
         idx < length(exstack) && println(io, "\ncaused by:")
-        format_error(io, entry.exception, entry.backtrace; kwargs...)
+        _write_error(io, entry.exception, entry.backtrace, cfg, opts)
     end
     return nothing
 end
 
 function format_error(exstack::Base.ExceptionStack; kwargs...)
     return sprint(io -> format_error(io, exstack; kwargs...))
-end
-
-function format_error(@nospecialize(ex), bt = nothing; kwargs...)
-    return sprint(io -> format_error(io, ex, bt; kwargs...))
 end
 
 """
@@ -169,19 +121,27 @@ Wrapper holding a caught exception and backtrace whose `text/plain` `Base.show` 
 `format_error`. Returned by `try_compact` and `@compact` so callers can inspect `.exception`
 and `.backtrace` without flooding terminal or agent output.
 """
-struct CompactError{E, BT, KW <: NamedTuple}
-    exception::E
-    backtrace::BT
-    options::KW
+struct CompactError
+    exception
+    backtrace
+    options::NamedTuple
     exstack::Union{Base.ExceptionStack, Nothing}
+    function CompactError(
+        @nospecialize(ex),
+        @nospecialize(bt),
+        @nospecialize(options::NamedTuple),
+        exstack::Union{Base.ExceptionStack, Nothing},
+    )
+        return new(ex, bt, options, exstack)
+    end
 end
 
-function CompactError(ex, bt; kwargs...)
-    opts = _validate_options(NamedTuple(kwargs), "CompactError")
+function CompactError(@nospecialize(ex), @nospecialize(bt); kwargs...)
+    opts = _overrides(NamedTuple(kwargs), "CompactError")
     return CompactError(ex, bt, opts, nothing)
 end
 
-function format_error(io::IO, ce::CompactError; kwargs...)
+function format_error(@nospecialize(io::IO), ce::CompactError; kwargs...)
     if ce.exstack !== nothing && length(ce.exstack) > 1
         return format_error(io, ce.exstack; ce.options..., kwargs...)
     end
@@ -190,13 +150,13 @@ end
 
 format_error(ce::CompactError; kwargs...) = sprint(io -> format_error(io, ce; kwargs...))
 
-function Base.show(io::IO, ce::CompactError)
+function Base.show(@nospecialize(io::IO), ce::CompactError)
     print(io, "CompactError(")
     show(IOContext(io, :compact => true, :limit => true), ce.exception)
     print(io, ")")
 end
 
-function Base.show(io::IO, ::MIME"text/plain", ce::CompactError)
+function Base.show(@nospecialize(io::IO), ::MIME"text/plain", ce::CompactError)
     print(io, chomp(format_error(ce)))
 end
 
@@ -207,20 +167,20 @@ Print a compact error from `exstack_or_ce` (a `Base.ExceptionStack` or `CompactE
 default: `Base.current_exceptions()`, falling back to REPL `Main.err`). Prints the full
 `caused by:` chain.
 """
-function compact_err(io::IO, exstack::Base.ExceptionStack; kwargs...)
-    _validate_options(NamedTuple(kwargs), "compact_err")
+function compact_err(@nospecialize(io::IO), exstack::Base.ExceptionStack; kwargs...)
+    opts, root = _options(kwargs, "compact_err")
     isempty(exstack) && (println(io, "No exception recorded."); return nothing)
-    return format_error(io, exstack; kwargs...)
+    return _write_exstack(io, exstack, root, opts)
 end
 
-function compact_err(io::IO, ce::CompactError; kwargs...)
+function compact_err(@nospecialize(io::IO), ce::CompactError; kwargs...)
     return format_error(io, ce; kwargs...)
 end
 
 compact_err(exstack::Base.ExceptionStack; kwargs...) = compact_err(stderr, exstack; kwargs...)
 compact_err(ce::CompactError; kwargs...) = compact_err(stderr, ce; kwargs...)
 
-function compact_err(io::IO = stderr; kwargs...)
+function compact_err(@nospecialize(io::IO) = stderr; kwargs...)
     exstack = Base.current_exceptions()
     if isempty(exstack) && isdefined(Main, :err)
         maybe = getfield(Main, :err)
@@ -231,7 +191,7 @@ function compact_err(io::IO = stderr; kwargs...)
     return compact_err(io, exstack; kwargs...)
 end
 
-function _capture_compact_error(e, opts::NamedTuple)
+function _capture_compact_error(@nospecialize(e), @nospecialize(opts::NamedTuple))
     exstack = Base.current_exceptions()
     bt = isempty(exstack) ? nothing : exstack[end].backtrace
     chain = length(exstack) > 1 ? exstack : nothing
@@ -243,8 +203,8 @@ end
 
 Execute `f()`. On exception, return a `CompactError` instead of propagating an unfiltered trace.
 """
-function try_compact(f; kwargs...)
-    opts = _validate_options(NamedTuple(kwargs), "try_compact")
+function try_compact(@nospecialize(f); kwargs...)
+    opts = _overrides(NamedTuple(kwargs), "try_compact")
     try
         return f()
     catch e
@@ -283,7 +243,7 @@ macro compact(args...)
         end
     end
     return quote
-        let opts = $_validate_options($(Expr(:tuple, kws...)), "@compact")
+        let opts = $_overrides($(Expr(:tuple, kws...)), "@compact")
             try
                 $(esc(expr))
             catch err

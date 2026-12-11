@@ -14,7 +14,7 @@ end
 
 function CompactTestSet(desc::AbstractString; failfast = nothing, kwargs...)
     kw = NamedTuple(kwargs)
-    opts = _validate_options(kw[filter(in(_OPTION_KEYS), keys(kw))], "CompactTestSet")
+    opts = _overrides(kw[filter(in(_OPTION_KEYS), keys(kw))], "CompactTestSet")
     test_opts = Base.structdiff(kw, opts)
 
     parent = Test.get_testset()
