@@ -194,6 +194,8 @@ end
         s_plain = sprint(show, MIME"text/plain"(), ce)
         @test occursin("DomainError", s_plain)
         @test occursin("Stacktrace:", s_plain)
+        @test !endswith(s_plain, '\n')
+        @test chomp(format_error(ce)) == s_plain
 
         s_short = format_error(ce.exception, ce.backtrace; root = dirname(@__DIR__), signatures = :short)
         @test occursin("DomainError", s_short)
@@ -310,7 +312,27 @@ end
         @test_throws InterruptException try_compact(() -> throw(InterruptException()))
         @test_throws InterruptException (@compact throw(InterruptException()))
 
-        # Eager option validation.
+        # Chained exceptions caught by @compact preserve `caused by:` and honor `index`.
+        ce_chain = @compact root=dirname(@__DIR__) begin
+            try
+                error("inner boom")
+            catch
+                error("outer boom")
+            end
+        end
+        idx_buf = IOBuffer()
+        compact_err(idx_buf, ce_chain)
+        idx_full = String(take!(idx_buf))
+        @test occursin("outer boom", idx_full) && occursin("caused by:", idx_full) && occursin("inner boom", idx_full)
+        compact_err(idx_buf, ce_chain; index = 1)
+        idx_top = String(take!(idx_buf))
+        @test occursin("outer boom", idx_top) && !occursin("inner boom", idx_top)
+
+        # format_error(ce; ...) unwraps CompactError and overrides options while preserving existing ones.
+        ce_override = format_error(res_tc; max_frames = 1, signatures = :none)
+        @test !occursin("CompactError(", ce_override) && occursin("[1] _recurse_throw @", ce_override) && occursin("hidden)", ce_override)
+
+        # Eager option validation
         @test_throws ArgumentError macroexpand(@__MODULE__, :(@compact bad_arg error("x")))
         @test_throws ArgumentError macroexpand(@__MODULE__, :(@compact bogus_opt=1 1 + 1))
         @test_throws ArgumentError (@compact signatures=:bogus 1 + 1)
