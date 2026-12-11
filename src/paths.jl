@@ -83,17 +83,13 @@ function _expand_tilde(s::AbstractString, cfg::_PathConfig)
     return String(s)
 end
 
-function _compact_path(path::AbstractString, cfg::_PathConfig)
-    s = replace(String(path), '\\' => '/')
-    expanded = _expand_tilde(s, cfg)
-
+function _strip_root_prefix(expanded::String, cfg::_PathConfig)
     if !isempty(cfg.root) && startswith(expanded, cfg.root * "/")
         return String(chopprefix(expanded, cfg.root * "/"))
     end
     if !isempty(cfg.root_real) && startswith(expanded, cfg.root_real * "/")
         return String(chopprefix(expanded, cfg.root_real * "/"))
     end
-
     root_canon = isempty(cfg.root_real) ? cfg.root : cfg.root_real
     if !isempty(root_canon) && (startswith(expanded, "/") || occursin(r"^[A-Za-z]:/", expanded)) && ispath(expanded)
         exp_real = replace(realpath(expanded), '\\' => '/')
@@ -101,6 +97,15 @@ function _compact_path(path::AbstractString, cfg::_PathConfig)
             return String(chopprefix(exp_real, root_canon * "/"))
         end
     end
+    return nothing
+end
+
+function _compact_path(path::AbstractString, cfg::_PathConfig)
+    s = replace(String(path), '\\' => '/')
+    expanded = _expand_tilde(s, cfg)
+
+    rel = _strip_root_prefix(expanded, cfg)
+    rel !== nothing && return rel
 
     for d in cfg.depots
         prefix = d * "/packages/"
@@ -213,24 +218,16 @@ function compact_paths_in_text(str; root = pwd())
     return _compact_paths_in_text(str, _norm_path_config(root, homedir()))
 end
 
-function _is_under_root(file::Union{Symbol, AbstractString}, cfg::_PathConfig)
+function _is_under_root(file, cfg::_PathConfig)
     isempty(cfg.root) && return false
     s = replace(string(file), '\\' => '/')
     isempty(s) && return false
     expanded = _expand_tilde(s, cfg)
 
-    startswith(expanded, cfg.root * "/") && return true
-    !isempty(cfg.root_real) && startswith(expanded, cfg.root_real * "/") && return true
+    _strip_root_prefix(expanded, cfg) !== nothing && return true
+    (startswith(expanded, "/") || occursin(r"^[A-Za-z]:/", expanded)) && return false
 
     root_canon = isempty(cfg.root_real) ? cfg.root : cfg.root_real
-    if startswith(expanded, "/") || occursin(r"^[A-Za-z]:/", expanded)
-        if !isempty(root_canon) && ispath(expanded)
-            exp_real = replace(realpath(expanded), '\\' => '/')
-            return startswith(exp_real, root_canon * "/")
-        end
-        return false
-    end
-
     cand = joinpath(cfg.root, s)
     if isfile(cand)
         cand_real = replace(realpath(cand), '\\' => '/')
@@ -244,7 +241,7 @@ const _SELF_SRC_DIR = let d = normpath(joinpath(@__DIR__))
 end
 const _SELF_SRC_DIR_REAL = isdir(_SELF_SRC_DIR) ? _norm_dir(realpath(_SELF_SRC_DIR)) : ""
 
-function _infer_root_mod_from_path(loc::AbstractString, raw_file::AbstractString = "", cfg::Union{_PathConfig, Nothing} = nothing)
+function _infer_root_mod_from_path(loc::AbstractString, raw_file::AbstractString, cfg::_PathConfig)
     startswith(loc, "base/") && return :Base
     startswith(loc, "Compiler/") && return :Compiler
     startswith(loc, "JuliaLowering/") && return :Base
@@ -260,7 +257,7 @@ function _infer_root_mod_from_path(loc::AbstractString, raw_file::AbstractString
         end
         m = match(r"(?:^|/)([^/]+)\.jl/src/", raw)
         m !== nothing && return Symbol(m.captures[1])
-        if cfg !== nothing && !isempty(cfg.root) && !startswith(raw, "/") && !startswith(raw, "~/")
+        if !isempty(cfg.root) && !startswith(raw, "/") && !startswith(raw, "~/")
             joined = string(cfg.root, "/", raw)
             if startswith(joined, _SELF_SRC_DIR * "/") || (!isempty(_SELF_SRC_DIR_REAL) && startswith(joined, _SELF_SRC_DIR_REAL * "/"))
                 return :CompactStackTraces

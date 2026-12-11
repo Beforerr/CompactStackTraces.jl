@@ -20,23 +20,31 @@ function format_signature(frame::StackTraces.StackFrame; signatures = :short)
     end
 end
 
+function _format_frame_line(prefix, idx, sig, mod_str, loc, inlined, cnt)
+    mod_part = isempty(mod_str) ? "" : string(mod_str, " ")
+    loc_part = isempty(loc) ? "" : string(" @ ", mod_part, loc)
+    inlined_str = inlined ? " [inlined]" : ""
+    rep_str = cnt > 1 ? string(" (×", cnt, ")") : ""
+    return string(prefix, "[", idx, "] ", sig, loc_part, inlined_str, rep_str)
+end
+
+_format_hidden_line(prefix, n_hidden) =
+    string(prefix, "… (", n_hidden, n_hidden == 1 ? " frame hidden)" : " frames hidden)")
+
 function _write_stacktrace(@nospecialize(io), st, cfg, opts)
     kept, n_hidden = _filter_frames(st, cfg, opts)
 
     for (idx, (frame, cnt)) in enumerate(kept)
         sig = format_signature(frame; signatures = opts.signatures)
         m = Base.parentmodule(frame)
-        mod_str = m === nothing ? "" : string(m, " ")
+        mod_str = m === nothing ? "" : string(m)
         loc = _compact_path(string(frame.file), cfg)
         line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
-        inlined_str = frame.inlined ? " [inlined]" : ""
-        rep_str = cnt > 1 ? string(" (×", cnt, ")") : ""
-        println(io, "  [", idx, "] ", sig, " @ ", mod_str, line_str, inlined_str, rep_str)
+        println(io, _format_frame_line("  ", idx, sig, mod_str, line_str, frame.inlined, cnt))
     end
 
     if n_hidden > 0
-        noun = n_hidden == 1 ? "frame" : "frames"
-        println(io, "  … (", n_hidden, " ", noun, " hidden)")
+        println(io, _format_hidden_line("  ", n_hidden))
     end
     return nothing
 end

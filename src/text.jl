@@ -94,6 +94,158 @@ function _strip_signature_args(sig::AbstractString)
     return idx === nothing ? s : s[1:prevind(s, idx)]
 end
 
+function _parse_trace_block(lines, i::Int)
+    n = length(lines)
+    frames = _ParsedFrame[]
+    cycle_start = 0
+    pre_hidden = 0
+
+    while i <= n
+        l = lines[i]
+        isempty(strip(l)) && break
+        hm = match(_FRAME_HEADER_RE, l)
+        if hm !== nothing
+            box = hm.captures[1]
+            rest = strip(String(hm.captures[3]))
+            if box == "┌" || box == "╭"
+                cycle_start = length(frames) + 1
+            elseif box === nothing || box == "└" || box == "╰"
+                cycle_start = 0
+            end
+
+            # Support single-line frames (`[1] sig @ Mod loc [inlined] (×N)`).
+            im = match(_FRAME_INLINE_SPLIT_RE, rest)
+            i += 1
+            if im !== nothing
+                sig, count = _strip_sig_repeat(strip(String(im.captures[1])))
+                parsed = _parse_loc_part(im.captures[2])
+            else
+                sig, count = _strip_sig_repeat(rest)
+                parsed = nothing
+                while i <= n
+                    lm = match(_FRAME_LOC_RE, lines[i])
+                    lm === nothing && break
+                    if parsed === nothing || isempty(parsed.raw_file)
+                        parsed = _parse_loc_part(lm.captures[1])
+                    end
+                    i += 1
+                end
+            end
+            if parsed === nothing
+                push!(frames, _ParsedFrame(sig, nothing, "", "", false, count))
+            else
+                frame_count = parsed.count > 1 ? parsed.count : count
+                push!(
+                    frames,
+                    _ParsedFrame(sig, parsed.mod, parsed.raw_file, parsed.line_suffix, parsed.inlined, frame_count),
+                )
+            end
+            continue
+        end
+
+        rm = match(_FRAME_REPEAT_RE, l)
+        if rm !== nothing
+            rep_n = parse(Int, rm.captures[1])
+            if !isempty(frames)
+                start_idx = (cycle_start > 0 && cycle_start <= length(frames)) ? cycle_start : length(frames)
+                for k in start_idx:length(frames)
+                    frames[k].count = max(frames[k].count, rep_n)
+                end
+            end
+            cycle_start = 0
+            i += 1
+            continue
+        end
+
+        orm = match(_FRAME_OLD_REPEAT_RE, l)
+        if orm !== nothing
+            cycle_len = orm.captures[1] === nothing ? 1 : parse(Int, orm.captures[1])
+            more_n = parse(Int, orm.captures[2])
+            if !isempty(frames)
+                start_idx = max(1, length(frames) - cycle_len + 1)
+                for k in start_idx:length(frames)
+                    frames[k].count += more_n
+                end
+            end
+            cycle_start = 0
+            i += 1
+            continue
+        end
+
+        hd = match(_FRAME_HIDDEN_RE, l)
+        if hd !== nothing
+            pre_hidden += parse(Int, hd.captures[1])
+            i += 1
+            continue
+        end
+
+        if occursin(r"^\s*[│└╰╭]", l)
+            i += 1
+        else
+            break
+        end
+    end
+
+    return frames, pre_hidden, i
+end
+
+function _filter_parsed_frames(frames, pre_hidden::Int, cfg::_PathConfig, opts::_Options)
+    kept = Tuple{_ParsedFrame, String}[]
+    hidden = pre_hidden
+    for (idx, fr) in enumerate(frames)
+        compacted_file = _compact_path(fr.raw_file, cfg)
+        is_under_root = _is_under_root(fr.raw_file, cfg)
+        mod_name = fr.mod === nothing ? nothing : Symbol(last(split(fr.mod, '.')))
+        root_mod = fr.mod === nothing ? _infer_root_mod_from_path(compacted_file, fr.raw_file, cfg) : Symbol(first(split(fr.mod, '.')))
+        has_path_sep = occursin('/', fr.raw_file) || occursin('\\', fr.raw_file)
+
+        keep = idx == 1 ||
+            _should_keep_frame(is_under_root, mod_name, root_mod, has_path_sep, opts)
+        if !keep
+            hidden += fr.count
+            continue
+        end
+
+        loc = string(compacted_file, fr.line_suffix)
+        if !isempty(kept)
+            prev_fr, prev_loc = kept[end]
+            if prev_fr.sig == fr.sig && prev_fr.mod == fr.mod && prev_loc == loc
+                prev_fr.count += fr.count
+                continue
+            end
+        end
+        push!(kept, (fr, loc))
+    end
+
+    if opts.max_frames >= 0 && length(kept) > opts.max_frames
+        for (fr, _) in kept[(opts.max_frames + 1):end]
+            hidden += fr.count
+        end
+        resize!(kept, opts.max_frames)
+    end
+
+    return kept, hidden
+end
+
+function _render_parsed_trace!(out, kept, hidden::Int, indent::String, opts::_Options)
+    prefix = string(indent, "  ")
+    for (idx, (fr, loc)) in enumerate(kept)
+        sig = if opts.signatures === :none
+            _strip_signature_args(fr.sig)
+        elseif opts.signatures === :short
+            _strip_type_params(fr.sig)
+        else
+            fr.sig
+        end
+        mod_str = fr.mod === nothing ? "" : fr.mod
+        push!(out, _format_frame_line(prefix, idx, sig, mod_str, loc, fr.inlined, fr.count))
+    end
+    if hidden > 0
+        push!(out, _format_hidden_line(prefix, hidden))
+    end
+    return nothing
+end
+
 function _compact_text(raw_str::String, cfg::_PathConfig, opts::_Options)
     s = replace(replace(raw_str, _ANSI_ESCAPE_RE => ""), "\r\n" => "\n")
     lines = split(s, '\n')
@@ -108,157 +260,9 @@ function _compact_text(raw_str::String, cfg::_PathConfig, opts::_Options)
         if sh !== nothing
             indent = String(sh.captures[1])
             push!(out, line)
-            i += 1
-
-            frames = _ParsedFrame[]
-            cycle_start = 0
-            pre_hidden = 0
-
-            while i <= n
-                l = lines[i]
-                isempty(strip(l)) && break
-                hm = match(_FRAME_HEADER_RE, l)
-                if hm !== nothing
-                    box = hm.captures[1]
-                    rest = strip(String(hm.captures[3]))
-                    if box == "┌" || box == "╭"
-                        cycle_start = length(frames) + 1
-                    elseif box === nothing || box == "└" || box == "╰"
-                        cycle_start = 0
-                    end
-
-                    # Support single-line frames (`[1] sig @ Mod loc [inlined] (×N)`).
-                    im = match(_FRAME_INLINE_SPLIT_RE, rest)
-                    if im !== nothing
-                        sig, sig_count = _strip_sig_repeat(strip(String(im.captures[1])))
-                        parsed = _parse_loc_part(im.captures[2])
-                        count = parsed.count > 1 ? parsed.count : sig_count
-                        push!(
-                            frames,
-                            _ParsedFrame(sig, parsed.mod, parsed.raw_file, parsed.line_suffix, parsed.inlined, count),
-                        )
-                        i += 1
-                    else
-                        sig, count = _strip_sig_repeat(rest)
-                        mod = nothing
-                        raw_file = ""
-                        line_suffix = ""
-                        inlined = false
-                        i += 1
-                        while i <= n
-                            lm = match(_FRAME_LOC_RE, lines[i])
-                            lm === nothing && break
-                            if isempty(raw_file)
-                                parsed = _parse_loc_part(lm.captures[1])
-                                mod = parsed.mod
-                                raw_file = parsed.raw_file
-                                line_suffix = parsed.line_suffix
-                                inlined = parsed.inlined
-                                parsed.count > 1 && (count = parsed.count)
-                            end
-                            i += 1
-                        end
-                        push!(frames, _ParsedFrame(sig, mod, raw_file, line_suffix, inlined, count))
-                    end
-                    continue
-                end
-
-                rm = match(_FRAME_REPEAT_RE, l)
-                if rm !== nothing
-                    rep_n = parse(Int, rm.captures[1])
-                    if !isempty(frames)
-                        start_idx = (cycle_start > 0 && cycle_start <= length(frames)) ? cycle_start : length(frames)
-                        for k in start_idx:length(frames)
-                            frames[k].count = max(frames[k].count, rep_n)
-                        end
-                    end
-                    cycle_start = 0
-                    i += 1
-                    continue
-                end
-
-                orm = match(_FRAME_OLD_REPEAT_RE, l)
-                if orm !== nothing
-                    cycle_len = orm.captures[1] === nothing ? 1 : parse(Int, orm.captures[1])
-                    more_n = parse(Int, orm.captures[2])
-                    if !isempty(frames)
-                        start_idx = max(1, length(frames) - cycle_len + 1)
-                        for k in start_idx:length(frames)
-                            frames[k].count += more_n
-                        end
-                    end
-                    cycle_start = 0
-                    i += 1
-                    continue
-                end
-
-                hd = match(_FRAME_HIDDEN_RE, l)
-                if hd !== nothing
-                    pre_hidden += parse(Int, hd.captures[1])
-                    i += 1
-                    continue
-                end
-
-                if occursin(r"^\s*[│└╰╭]", l)
-                    i += 1
-                else
-                    break
-                end
-            end
-
-            kept = Tuple{_ParsedFrame, String}[]
-            hidden = pre_hidden
-            for (idx, fr) in enumerate(frames)
-                compacted_file = _compact_path(fr.raw_file, cfg)
-                is_under_root = _is_under_root(fr.raw_file, cfg)
-                mod_name = fr.mod === nothing ? nothing : Symbol(last(split(fr.mod, '.')))
-                root_mod = fr.mod === nothing ? _infer_root_mod_from_path(compacted_file, fr.raw_file, cfg) : Symbol(first(split(fr.mod, '.')))
-                has_path_sep = occursin('/', fr.raw_file) || occursin('\\', fr.raw_file)
-
-                keep = idx == 1 ||
-                    _should_keep_frame(is_under_root, mod_name, root_mod, has_path_sep, opts)
-                if !keep
-                    hidden += fr.count
-                    continue
-                end
-
-                loc = string(compacted_file, fr.line_suffix)
-                if !isempty(kept)
-                    prev_fr, prev_loc = kept[end]
-                    if prev_fr.sig == fr.sig && prev_fr.mod == fr.mod && prev_loc == loc
-                        prev_fr.count += fr.count
-                        continue
-                    end
-                end
-                push!(kept, (fr, loc))
-            end
-
-            if opts.max_frames >= 0 && length(kept) > opts.max_frames
-                for (fr, _) in kept[(opts.max_frames + 1):end]
-                    hidden += fr.count
-                end
-                resize!(kept, opts.max_frames)
-            end
-
-            for (idx, (fr, loc)) in enumerate(kept)
-                sig = if opts.signatures === :none
-                    _strip_signature_args(fr.sig)
-                elseif opts.signatures === :short
-                    _strip_type_params(fr.sig)
-                else
-                    fr.sig
-                end
-                mod_part = fr.mod === nothing ? "" : string(fr.mod, " ")
-                loc_part = isempty(loc) ? "" : string(" @ ", mod_part, loc)
-                inlined_str = fr.inlined ? " [inlined]" : ""
-                rep_str = fr.count > 1 ? string(" (×", fr.count, ")") : ""
-                entry = string(indent, "  [", idx, "] ", sig, loc_part, inlined_str, rep_str)
-                push!(out, entry)
-            end
-            if hidden > 0
-                noun = hidden == 1 ? "frame" : "frames"
-                push!(out, string(indent, "  … (", hidden, " ", noun, " hidden)"))
-            end
+            frames, pre_hidden, i = _parse_trace_block(lines, i + 1)
+            kept, hidden = _filter_parsed_frames(frames, pre_hidden, cfg, opts)
+            _render_parsed_trace!(out, kept, hidden, indent, opts)
             continue
         end
 
