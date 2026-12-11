@@ -1,4 +1,9 @@
-const DEFAULT_DROP_MODULES = (
+"""
+    DEFAULT_DROP_MODULES::Vector{Symbol}
+
+Mutable list of module names excluded by default from filtered stacktraces.
+"""
+const DEFAULT_DROP_MODULES = Symbol[
     :Core,
     :Compiler,
     :Base,
@@ -9,7 +14,7 @@ const DEFAULT_DROP_MODULES = (
     :Pkg,
     :VSCodeServer,
     :CompactStackTraces,
-)
+]
 
 const _OPTION_KEYS = (
     :max_frames,
