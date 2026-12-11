@@ -80,6 +80,15 @@ end
         @test compact_paths_in_text("/project/pkg/packages/Foo/A1234/src/f.jl"; root = "/project", home) ==
             "pkg/packages/Foo/A1234/src/f.jl"
 
+        # Windows backslash paths in text (LoadError, depot, stdlib, home) without touching non-path escapes.
+        w_root = "D:\\a\\MyPkg.jl\\MyPkg.jl"
+        w_home = "C:\\Users\\runner"
+        @test compact_paths_in_text(
+            "in expression starting at D:\\a\\MyPkg.jl\\MyPkg.jl\\test\\runtests.jl:42 and C:\\Users\\runner\\.julia\\packages\\Foo\\AbC12\\src\\bar.jl:5 and C:\\julia\\share\\julia\\stdlib\\v1.11\\Test\\src\\Test.jl:9 and C:\\Users\\runner\\other\\x.jl:1 (r\"\\d+\")";
+            root = w_root,
+            home = w_home,
+        ) == "in expression starting at test/runtests.jl:42 and Foo/src/bar.jl:5 and stdlib/Test/src/Test.jl:9 and ~/other/x.jl:1 (r\"\\d+\")"
+
         # Symlink mismatch & relative path under root.
         mktempdir() do dir
             sub = joinpath(dir, "real_proj")
@@ -312,14 +321,15 @@ end
         └ [5] run_tests()
             @ TestItemRunner ~/.julia/packages/TestItemRunner/uGBn3/src/TestItemRunner.jl:736
         """
-        out = compact_text(raw; root = "/Users/u/proj", home = "/Users/u")
+        proj_root = joinpath(homedir(), "proj")
+        out = compact_text(raw; root = proj_root)
         @test occursin("[1] foo(x::MyType) @ MyPkg src/foo.jl:12:5", out)
         @test occursin("[2] top-level scope @ test/runtests.jl:44", out)
         @test !occursin("Base.Broadcast", out)
         @test !occursin("TestItemRunner", out)
         @test occursin("3 frames hidden", out)
 
-        # Single-line format_error output is parsed and filtered by drop_modules / drop_inlined.
+        # Single-line format_error output is parsed and filtered by drop_modules.
         single_line = """
         ArgumentError: bad
         Stacktrace:
@@ -329,24 +339,19 @@ end
         """
         filtered_sl = compact_text(
             single_line;
-            root = "/Users/u/proj",
-            home = "/Users/u",
+            root = proj_root,
             drop_modules = (:NoisyMod,),
-            keep_boundary = false,
-            drop_inlined = true,
         )
-        @test !occursin("check(::Int64)", filtered_sl)
+        @test occursin("[1] check(::Int64) @ Main src/a.jl:4 [inlined]", filtered_sl)
         @test !occursin("NoisyMod", filtered_sl)
-        @test occursin("[1] caller(::Int64) @ MyPkg src/b.jl:12", filtered_sl)
-        @test occursin("2 frames hidden", filtered_sl)
+        @test occursin("[2] caller(::Int64) @ MyPkg src/b.jl:12", filtered_sl)
+        @test occursin("1 frame hidden", filtered_sl)
 
         # keep_modules works identically in compact_text.
         kept_mod = compact_text(
             single_line;
             root = "/other/root",
-            home = "/Users/u",
             keep_modules = (:NoisyMod,),
-            keep_boundary = false,
         )
         @test occursin("NoisyMod", kept_mod)
         @test !occursin("caller(::Int64)", kept_mod)
@@ -363,12 +368,15 @@ end
         ┌ [8] g(n::Int64)
         │   @ Main ~/proj/src/rec.jl:5
         ╰──── repeats 3 times
-          [11] top-level scope
+          [11] h(n::Int64) (repeats 4 times)
+            @ Main ~/proj/src/rec.jl:8
+          [15] top-level scope
             @ ~/proj/test/runtests.jl:10
         """
-        rep_out = compact_text(rep_raw; root = "/Users/u/proj", home = "/Users/u")
+        rep_out = compact_text(rep_raw; root = proj_root)
         @test occursin("[2] f(n::Int64) @ Main src/rec.jl:2 (×6)", rep_out)
         @test occursin("[3] g(n::Int64) @ Main src/rec.jl:5 (×3)", rep_out)
+        @test occursin("[4] h(n::Int64) @ Main src/rec.jl:8 (×4)", rep_out)
 
         # UTF-8 characters immediately before [inlined] or (×N) don't cause StringIndexError.
         utf8_trace = "Stacktrace:\n  [1] α @ Main Σ [inlined] (×2)\n"

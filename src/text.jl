@@ -4,6 +4,7 @@ const _FRAME_LOC_RE = r"^\s*(?:[│└╰]\s*)?@\s*(.+)$"
 const _FRAME_INLINE_SPLIT_RE = r"^(.*?)\s+@\s+(.+)$"
 const _FRAME_MOD_LOC_RE = r"^(?:([A-Za-z_][A-Za-z0-9_.#]*)\s+)?(\S.*)$"
 const _FRAME_REPEAT_RE = r"^\s*[│└╰]\s*[─-]*\s*repeat(?:ed|s)\s+(\d+)\s+times\s*$"
+const _FRAME_SIG_REPEAT_RE = r"\s+\(repeat(?:s|ed)\s+(\d+)\s+times?\)\s*$"
 const _FRAME_HIDDEN_RE = r"^\s*…\s*\((\d+)\s+frames?\s+hidden\)\s*$"
 
 mutable struct _ParsedFrame
@@ -50,6 +51,12 @@ function _parse_loc_part(rhs::AbstractString)
     return (; mod, raw_file, line_suffix, inlined, count)
 end
 
+function _strip_sig_repeat(sig::AbstractString)
+    m = match(_FRAME_SIG_REPEAT_RE, sig)
+    isnothing(m) && return String(sig), 1
+    return String(strip(sig[1:prevind(sig, m.offset)])), parse(Int, m.captures[1])
+end
+
 function _strip_type_params(sig::AbstractString)
     out = IOBuffer()
     depth = 0
@@ -75,8 +82,7 @@ end
 
 """
     compact_text(str; max_frames=8, max_error_lines=15, max_width=160, root=pwd(),
-                 home=homedir(), drop_modules=DEFAULT_DROP_MODULES, keep_modules=(),
-                 keep_boundary=true, drop_inlined=false, collapse_repeats=true,
+                 drop_modules=DEFAULT_DROP_MODULES, keep_modules=(),
                  strip_type_params=true) -> String
 
 Compact already-rendered Julia error and stacktrace text (for example `Test.Error` strings
@@ -89,15 +95,11 @@ function compact_text(
     max_error_lines = 15,
     max_width = 160,
     root = pwd(),
-    home = homedir(),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
-    keep_boundary = true,
-    drop_inlined = false,
-    collapse_repeats = true,
     strip_type_params = true,
 )
-    cfg = _norm_path_config(root, home)
+    cfg = _norm_path_config(root, homedir())
     lines = split(String(str), '\n')
     out = String[]
 
@@ -135,20 +137,20 @@ function compact_text(
                     # Support single-line frames (`[1] sig @ Mod loc [inlined] (×N)`).
                     im = match(_FRAME_INLINE_SPLIT_RE, rest)
                     if im !== nothing
-                        sig = strip(String(im.captures[1]))
+                        sig, sig_count = _strip_sig_repeat(strip(String(im.captures[1])))
                         parsed = _parse_loc_part(im.captures[2])
+                        count = parsed.count > 1 ? parsed.count : sig_count
                         push!(
                             frames,
-                            _ParsedFrame(sig, parsed.mod, parsed.raw_file, parsed.line_suffix, parsed.inlined, parsed.count),
+                            _ParsedFrame(sig, parsed.mod, parsed.raw_file, parsed.line_suffix, parsed.inlined, count),
                         )
                         i += 1
                     else
-                        sig = rest
+                        sig, count = _strip_sig_repeat(rest)
                         mod = nothing
                         raw_file = ""
                         line_suffix = ""
                         inlined = false
-                        count = 1
                         i += 1
                         while i <= n
                             lm = match(_FRAME_LOC_RE, lines[i])
@@ -159,7 +161,7 @@ function compact_text(
                                 raw_file = parsed.raw_file
                                 line_suffix = parsed.line_suffix
                                 inlined = parsed.inlined
-                                count = parsed.count
+                                parsed.count > 1 && (count = parsed.count)
                             end
                             i += 1
                         end
@@ -205,15 +207,13 @@ function compact_text(
                 root_mod = fr.mod === nothing ? _infer_root_mod_from_path(compacted_file, fr.raw_file, cfg) : Symbol(first(split(fr.mod, '.')))
                 has_path_sep = occursin('/', fr.raw_file) || occursin('\\', fr.raw_file)
 
-                keep = (keep_boundary && idx == 1) || _should_keep_frame(;
+                keep = idx == 1 || _should_keep_frame(;
                     is_under_root,
-                    inlined = fr.inlined,
                     mod_name,
                     root_mod,
                     has_path_sep,
                     drop_modules,
                     keep_modules,
-                    drop_inlined,
                 )
                 if !keep
                     hidden += fr.count
@@ -221,7 +221,7 @@ function compact_text(
                 end
 
                 loc = string(compacted_file, fr.line_suffix)
-                if collapse_repeats && !isempty(kept)
+                if !isempty(kept)
                     prev_fr, prev_loc = kept[end]
                     if prev_fr.sig == fr.sig && prev_fr.mod == fr.mod && prev_loc == loc
                         prev_fr.count += fr.count
