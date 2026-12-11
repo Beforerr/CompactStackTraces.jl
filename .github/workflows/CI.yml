@@ -1,0 +1,21 @@
+name: CI
+on:
+  push:
+    branches:
+      - main
+    tags: ["*"]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+jobs:
+  test:
+    uses: JuliaSpacePhysics/actions/.github/workflows/julia-ci.yml@main
+    permissions:
+      actions: write
+      contents: read
+    secrets: inherit
+    with:
+      versions: '["1.10", "1", "pre"]'
+      os: '["ubuntu-latest", "windows-latest"]'
