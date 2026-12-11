@@ -1,5 +1,7 @@
 module CompactStackTraces
 
+Base.Experimental.@optlevel 1
+
 using Test
 
 export DEFAULT_DROP_MODULES,
