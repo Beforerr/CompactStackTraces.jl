@@ -12,14 +12,17 @@ end
 _norm_dir(p::AbstractString) = rstrip(replace(String(p), '\\' => '/'), '/')
 
 _escape_regex(s::AbstractString) = replace(s, r"([\\^$.|?*+()\[\]{}])" => s"\\\1")
+_escape_path_regex(p::AbstractString) = replace(_escape_regex(p), '/' => raw"[/\\]")
 
+const _PATH_SEG = raw"[^\s@\"'()\[\]{}=,;<>`:]"
+const _PATH_TAIL = "(" * _PATH_SEG * "*)"
 const _LEFT_BOUNDARY = raw"(?<![^\s@\"'()\[\]{}=,;<>`:])"
-const _TEXT_PATH_PREFIX = raw"(?:~(?:/[^\s@\"'()\[\]{}=,;<>`:]*)?|[A-Za-z]:/[^\s@\"'()\[\]{}=,;<>`:]*|(?:(?<!:)/|/(?!/)|\.\./)[^\s@\"'()\[\]{}=,;<>`:]*)"
-const _TEXT_DOTJULIA_PKG_RE = Regex(_LEFT_BOUNDARY * _TEXT_PATH_PREFIX * raw"/\.julia/packages/([^/\s]+)/[^/\s]+/")
-const _TEXT_GENERIC_PKG_RE = Regex(_LEFT_BOUNDARY * _TEXT_PATH_PREFIX * raw"/packages/([^/\s]+)/(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{5}/")
-const _TEXT_STDLIB_RE = Regex(_LEFT_BOUNDARY * raw"(?:" * _TEXT_PATH_PREFIX * raw"/)?share/julia/stdlib/v[0-9.]+/")
-const _TEXT_BASE_RE = Regex(_LEFT_BOUNDARY * raw"(?:" * _TEXT_PATH_PREFIX * raw"/)?share/julia/base/")
-const _TEXT_COMPILER_RE = Regex(_LEFT_BOUNDARY * raw"(?:" * _TEXT_PATH_PREFIX * raw"/)?share/julia/((?:Compiler|JuliaLowering)/)")
+const _TEXT_PATH_PREFIX = raw"(?:~(?:[/\\]" * _PATH_SEG * raw"*)?|[A-Za-z]:[/\\]" * _PATH_SEG * raw"*|(?:(?<!:)/|/(?!/)|\.\.[/\\])" * _PATH_SEG * raw"*)"
+const _TEXT_DOTJULIA_PKG_RE = Regex(_LEFT_BOUNDARY * _TEXT_PATH_PREFIX * raw"[/\\]\.julia[/\\]packages[/\\]([^/\\\s]+)[/\\][^/\\\s]+[/\\]" * _PATH_TAIL)
+const _TEXT_GENERIC_PKG_RE = Regex(_LEFT_BOUNDARY * _TEXT_PATH_PREFIX * raw"[/\\]packages[/\\]([^/\\\s]+)[/\\](?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{5}[/\\]" * _PATH_TAIL)
+const _TEXT_STDLIB_RE = Regex(_LEFT_BOUNDARY * raw"(?:" * _TEXT_PATH_PREFIX * raw"[/\\])?share[/\\]julia[/\\]stdlib[/\\]v[0-9.]+[/\\]" * _PATH_TAIL)
+const _TEXT_BASE_RE = Regex(_LEFT_BOUNDARY * raw"(?:" * _TEXT_PATH_PREFIX * raw"[/\\])?share[/\\]julia[/\\]base[/\\]" * _PATH_TAIL)
+const _TEXT_COMPILER_RE = Regex(_LEFT_BOUNDARY * raw"(?:" * _TEXT_PATH_PREFIX * raw"[/\\])?share[/\\]julia[/\\](Compiler|JuliaLowering)[/\\]" * _PATH_TAIL)
 
 function _norm_path_config(root::AbstractString, home::AbstractString)
     r = _norm_dir(root)
@@ -44,25 +47,25 @@ function _norm_path_config(root::AbstractString, home::AbstractString)
 
     root_res = Regex[]
     if !isempty(r)
-        push!(root_res, Regex(_LEFT_BOUNDARY * _escape_regex(r) * "/"))
+        push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(r) * raw"[/\\]" * _PATH_TAIL))
         if !isempty(h) && startswith(r, h * "/")
             rtilde = string("~/", chopprefix(r, h * "/"))
-            push!(root_res, Regex(_LEFT_BOUNDARY * _escape_regex(rtilde) * "/"))
+            push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(rtilde) * raw"[/\\]" * _PATH_TAIL))
         end
     end
     if !isempty(r_real)
-        push!(root_res, Regex(_LEFT_BOUNDARY * _escape_regex(r_real) * "/"))
+        push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(r_real) * raw"[/\\]" * _PATH_TAIL))
         if !isempty(h_real) && startswith(r_real, h_real * "/")
             rtilde = string("~/", chopprefix(r_real, h_real * "/"))
-            push!(root_res, Regex(_LEFT_BOUNDARY * _escape_regex(rtilde) * "/"))
+            push!(root_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(rtilde) * raw"[/\\]" * _PATH_TAIL))
         end
     end
 
-    depot_res = [Regex(_LEFT_BOUNDARY * _escape_regex(d) * raw"/packages/([^/\s]+)/[^/\s]+/") for d in depots]
+    depot_res = [Regex(_LEFT_BOUNDARY * _escape_path_regex(d) * raw"[/\\]packages[/\\]([^/\\\s]+)[/\\][^/\\\s]+[/\\]" * _PATH_TAIL) for d in depots]
 
     home_res = Regex[]
-    !isempty(h) && push!(home_res, Regex(_LEFT_BOUNDARY * _escape_regex(h) * "/"))
-    !isempty(h_real) && push!(home_res, Regex(_LEFT_BOUNDARY * _escape_regex(h_real) * "/"))
+    !isempty(h) && push!(home_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(h) * raw"[/\\]" * _PATH_TAIL))
+    !isempty(h_real) && push!(home_res, Regex(_LEFT_BOUNDARY * _escape_path_regex(h_real) * raw"[/\\]" * _PATH_TAIL))
 
     return _PathConfig(r, r_real, h, h_real, depots, root_res, depot_res, home_res)
 end
@@ -143,25 +146,52 @@ end
 
 compact_path(path::Symbol; kwargs...) = compact_path(string(path); kwargs...)
 
+function _replace_path_matches(s::String, re::Regex, prefix::Union{String, Nothing}, has_bs::Bool)
+    io = nothing
+    last_idx = firstindex(s)
+    for m in eachmatch(re, s)
+        isnothing(io) && (io = IOBuffer())
+        write(io, SubString(s, last_idx, prevind(s, m.offset)))
+        if isnothing(prefix)
+            write(io, m.captures[1], "/")
+        elseif !isempty(prefix)
+            write(io, prefix)
+        end
+        tail = m.captures[end]
+        if has_bs && occursin('\\', tail)
+            for b in codeunits(tail)
+                write(io, b == UInt8('\\') ? UInt8('/') : b)
+            end
+        else
+            write(io, tail)
+        end
+        last_idx = m.offset + ncodeunits(m.match)
+    end
+    isnothing(io) && return s
+    last_idx <= ncodeunits(s) && write(io, SubString(s, last_idx))
+    return String(take!(io))
+end
+
 function _compact_paths_in_text(str::AbstractString, cfg::_PathConfig)
     s = String(str)
+    has_bs = occursin('\\', s)
 
     for re in cfg.root_res
-        s = replace(s, re => "")
+        s = _replace_path_matches(s, re, "", has_bs)
     end
 
     for re in cfg.depot_res
-        s = replace(s, re => s"\1/")
+        s = _replace_path_matches(s, re, nothing, has_bs)
     end
 
-    s = replace(s, _TEXT_DOTJULIA_PKG_RE => s"\1/")
-    s = replace(s, _TEXT_GENERIC_PKG_RE => s"\1/")
-    s = replace(s, _TEXT_STDLIB_RE => "stdlib/")
-    s = replace(s, _TEXT_BASE_RE => "base/")
-    s = replace(s, _TEXT_COMPILER_RE => s"\1")
+    s = _replace_path_matches(s, _TEXT_DOTJULIA_PKG_RE, nothing, has_bs)
+    s = _replace_path_matches(s, _TEXT_GENERIC_PKG_RE, nothing, has_bs)
+    s = _replace_path_matches(s, _TEXT_STDLIB_RE, "stdlib/", has_bs)
+    s = _replace_path_matches(s, _TEXT_BASE_RE, "base/", has_bs)
+    s = _replace_path_matches(s, _TEXT_COMPILER_RE, nothing, has_bs)
 
     for re in cfg.home_res
-        s = replace(s, re => "~/")
+        s = _replace_path_matches(s, re, "~/", has_bs)
     end
     return s
 end

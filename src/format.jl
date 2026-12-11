@@ -42,9 +42,7 @@ Print (or return as `String` when `io` is omitted) a compact, filtered stacktrac
 - `max_frames = 8`: maximum frames to show (`< 0` for unlimited).
 - `signatures = :short`: `:none`, `:short`, or `:full`.
 - `max_width = 160`: per-line character cap (`<= 0` for unlimited).
-- `prefix = "  "`: leading indentation.
-- `root`, `home`, `drop_modules`, `keep_modules`, `keep_boundary`, `drop_inlined`, `drop_c`, `collapse_repeats`:
-  forwarded to `filter_stacktrace`.
+- `root`, `drop_modules`, `keep_modules`: forwarded to `filter_stacktrace`.
 """
 function format_stacktrace(
     io::IO,
@@ -52,28 +50,18 @@ function format_stacktrace(
     max_frames = 8,
     signatures = :short,
     max_width = 160,
-    prefix = "  ",
     root = pwd(),
-    home = homedir(),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
-    keep_boundary = true,
-    drop_inlined = false,
-    drop_c = true,
-    collapse_repeats = true,
 )
     _validate_signatures(signatures)
-    cfg = _norm_path_config(root, home)
+    cfg = _norm_path_config(root, homedir())
     kept, n_hidden = _filter_frames(
         bt;
         max_frames,
         cfg,
         drop_modules,
         keep_modules,
-        keep_boundary,
-        drop_inlined,
-        drop_c,
-        collapse_repeats,
     )
 
     for (idx, (frame, cnt)) in enumerate(kept)
@@ -84,13 +72,13 @@ function format_stacktrace(
         line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
         inlined_str = frame.inlined ? " [inlined]" : ""
         rep_str = cnt > 1 ? string(" (×", cnt, ")") : ""
-        entry = string(prefix, "[", idx, "] ", sig, " @ ", mod_str, line_str, inlined_str, rep_str)
+        entry = string("  [", idx, "] ", sig, " @ ", mod_str, line_str, inlined_str, rep_str)
         println(io, _truncate_line(entry, max_width))
     end
 
     if n_hidden > 0
         noun = n_hidden == 1 ? "frame" : "frames"
-        println(io, _truncate_line(string(prefix, "… (", n_hidden, " ", noun, " hidden)"), max_width))
+        println(io, _truncate_line(string("  … (", n_hidden, " ", noun, " hidden)"), max_width))
     end
     return nothing
 end
@@ -115,15 +103,9 @@ function format_error(
     signatures = :short,
     max_error_lines = 15,
     max_width = 160,
-    prefix = "  ",
     root = pwd(),
-    home = homedir(),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
-    keep_boundary = true,
-    drop_inlined = false,
-    drop_c = true,
-    collapse_repeats = true,
 )
     _validate_signatures(signatures)
     msg = sprint() do buf
@@ -136,12 +118,8 @@ function format_error(
         max_error_lines,
         max_width,
         root,
-        home,
         drop_modules,
         keep_modules,
-        keep_boundary,
-        drop_inlined,
-        collapse_repeats,
         strip_type_params = (signatures !== :full),
     )
     println(io, chomp(compacted))
@@ -154,15 +132,9 @@ function format_error(
             max_frames,
             signatures,
             max_width,
-            prefix,
             root,
-            home,
             drop_modules,
             keep_modules,
-            keep_boundary,
-            drop_inlined,
-            drop_c,
-            collapse_repeats,
         )
     end
     return nothing

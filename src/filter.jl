@@ -10,14 +10,14 @@ const DEFAULT_DROP_MODULES = (
     :CompactStackTraces,
 )
 
-function _to_stacktrace(bt, drop_c::Bool)
+function _to_stacktrace(bt)
     if bt isa Vector{StackTraces.StackFrame}
-        return drop_c ? filter(f -> !f.from_c, bt) : bt
+        return filter(f -> !f.from_c, bt)
     elseif bt isa Base.ExceptionStack
         isempty(bt) && return StackTraces.StackFrame[]
-        return _to_stacktrace(bt[end].backtrace, drop_c)
+        return _to_stacktrace(bt[end].backtrace)
     else
-        return StackTraces.stacktrace(bt, !drop_c)
+        return StackTraces.stacktrace(bt, false)
     end
 end
 
@@ -43,16 +43,12 @@ end
 
 function _should_keep_frame(;
     is_under_root,
-    inlined,
     mod_name,
     root_mod,
     has_path_sep,
     drop_modules,
     keep_modules,
-    drop_inlined,
 )
-    drop_inlined && inlined && return false
-
     in_keep = !isempty(keep_modules) && (
         (mod_name !== nothing && mod_name in keep_modules) ||
         (root_mod !== nothing && root_mod in keep_modules)
@@ -79,7 +75,6 @@ function _keep_frame(
     cfg::_PathConfig,
     drop_modules,
     keep_modules,
-    drop_inlined,
 )
     is_under_root = _is_under_root(frame.file, cfg)
     m = _frame_module(frame)
@@ -93,13 +88,11 @@ function _keep_frame(
     has_path_sep = occursin('/', fstr) || occursin('\\', fstr)
     return _should_keep_frame(;
         is_under_root,
-        inlined = frame.inlined,
         mod_name,
         root_mod,
         has_path_sep,
         drop_modules,
         keep_modules,
-        drop_inlined,
     )
 end
 
@@ -107,32 +100,26 @@ function _filter_frames(
     bt;
     max_frames = 8,
     root = pwd(),
-    home = homedir(),
-    cfg = _norm_path_config(root, home),
+    cfg = _norm_path_config(root, homedir()),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
-    keep_boundary = true,
-    drop_inlined = false,
-    drop_c = true,
-    collapse_repeats = true,
 )
-    st = _to_stacktrace(bt, drop_c)
+    st = _to_stacktrace(bt)
     kept = Tuple{StackTraces.StackFrame, Int}[]
     n_hidden = 0
 
     for (idx, frame) in enumerate(st)
-        is_kept = (keep_boundary && idx == 1) || _keep_frame(
+        is_kept = idx == 1 || _keep_frame(
             frame;
             cfg,
             drop_modules,
             keep_modules,
-            drop_inlined,
         )
         if !is_kept
             n_hidden += 1
             continue
         end
-        if collapse_repeats && !isempty(kept) && _same_frame(kept[end][1], frame)
+        if !isempty(kept) && _same_frame(kept[end][1], frame)
             kept[end] = (kept[end][1], kept[end][2] + 1)
         else
             push!(kept, (frame, 1))
@@ -153,18 +140,13 @@ end
     filter_stacktrace(bt; kwargs...) -> Vector{StackTraces.StackFrame}
 
 Filter a raw `backtrace()`, `StackTrace`, or `Base.ExceptionStack` to the frames most
-relevant to user code.
+relevant to user code, dropping C frames and collapsing consecutive identical frames.
 
 # Keyword Arguments
 - `max_frames = 8`: maximum frames to retain (`< 0` for unlimited).
-- `root = pwd()`: files under `root` are always kept.
-- `home = homedir()`: home directory used to expand leading `~` in paths.
+- `root = pwd()`: files under `root` are kept unless excluded by `drop_modules`.
 - `drop_modules = DEFAULT_DROP_MODULES`: root module names (`Symbol`) to exclude.
 - `keep_modules = ()`: if non-empty, only keep frames under `root` or these modules.
-- `keep_boundary = true`: always retain the first non-C frame (the throw site).
-- `drop_inlined = false`: omit inlined frames.
-- `drop_c = true`: omit C frames.
-- `collapse_repeats = true`: collapse consecutive identical frames (recursion).
 """
 function filter_stacktrace(bt; kwargs...)
     kept, _ = _filter_frames(bt; kwargs...)
