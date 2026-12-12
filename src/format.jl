@@ -135,6 +135,7 @@ See [`format_error`](@ref) for formatting options.
 function compact_err(@nospecialize(io::IO), exstack::Base.ExceptionStack; kwargs...)
     opts, root = _options(kwargs, "compact_err")
     isempty(exstack) && (println(io, "No exception recorded."); return nothing)
+    printstyled(io, "ERROR: "; bold = true, color = Base.error_color())
     return _write_exstack(io, exstack, root, opts)
 end
 

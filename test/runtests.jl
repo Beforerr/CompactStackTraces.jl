@@ -264,7 +264,7 @@ end
         end
         chain = format_error(stack)
         @test occursin(r"^outer boom.*caused by:.*inner boom"s, chain)
-        @test sprint(compact_err, stack) == chain
+        @test sprint(compact_err, stack) == "ERROR: " * chain
 
         buf = IOBuffer()
         try

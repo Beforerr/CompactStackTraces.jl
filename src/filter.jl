@@ -1,9 +1,5 @@
-"""
-    DEFAULT_DROP_MODULES::Vector{Symbol}
-
-Mutable list of module names excluded by default from filtered stacktraces.
-"""
-const DEFAULT_DROP_MODULES = Symbol[
+"""Module names excluded by default. Pass `drop_modules` to override them per call."""
+const DEFAULT_DROP_MODULES = [
     :Core,
     :Compiler,
     :Base,
@@ -14,8 +10,6 @@ const DEFAULT_DROP_MODULES = Symbol[
     :Pkg,
     :VSCodeServer,
 ]
-
-const _NO_MODULES = Symbol[]
 
 function _norm_modules(@nospecialize(mods))
     mods isa Module && return Symbol[nameof(mods)]
@@ -78,7 +72,7 @@ function _options(@nospecialize(kwargs), caller)
         get(kw, :max_frames, 8),
         get(kw, :signatures, :short),
         get(kw, :drop_modules, DEFAULT_DROP_MODULES),
-        get(kw, :keep_modules, _NO_MODULES),
+        get(kw, :keep_modules, Symbol[]),
     )
     return opts, haskey(kw, :root) ? kw.root : pwd()
 end
