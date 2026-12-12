@@ -11,6 +11,24 @@ function _validate_signatures(signatures)
     return signatures
 end
 
+function _validate_options(@nospecialize(opts::NamedTuple), caller::String)
+    for k in keys(opts)
+        k in _OPTION_KEYS || throw(ArgumentError("unknown option :$k for $caller"))
+    end
+    haskey(opts, :signatures) && _validate_signatures(opts.signatures)
+    for k in (:max_frames, :max_error_lines, :max_width)
+        if haskey(opts, k) && (!(opts[k] isa Integer) || opts[k] isa Bool)
+            throw(ArgumentError("$k must be an Integer for $caller, got $(repr(opts[k]))"))
+        end
+    end
+    if haskey(opts, :root) && !(opts.root isa AbstractString)
+        throw(ArgumentError("root must be an AbstractString for $caller, got $(repr(opts.root))"))
+    end
+    haskey(opts, :drop_modules) && _norm_modules(opts.drop_modules)
+    haskey(opts, :keep_modules) && _norm_modules(opts.keep_modules)
+    return opts
+end
+
 """
     format_signature(frame::StackTraces.StackFrame; signatures=:short) -> String
 
@@ -141,6 +159,7 @@ function format_error(
 end
 
 function format_error(io::IO, exstack::Base.ExceptionStack; kwargs...)
+    _validate_options(NamedTuple(kwargs), "format_error")
     isempty(exstack) && return nothing
     for idx in length(exstack):-1:1
         entry = exstack[idx]
@@ -171,7 +190,10 @@ struct CompactError{E, BT, KW <: NamedTuple}
     options::KW
 end
 
-CompactError(ex, bt; kwargs...) = CompactError(ex, bt, NamedTuple(kwargs))
+function CompactError(ex, bt; kwargs...)
+    opts = _validate_options(NamedTuple(kwargs), "CompactError")
+    return CompactError(ex, bt, opts)
+end
 
 function Base.show(io::IO, ce::CompactError)
     print(io, "CompactError(")
@@ -190,6 +212,7 @@ Print a compact error from `exstack` (default: `Base.current_exceptions()`, fall
 REPL `Main.err`). `index=1` selects the most recent exception.
 """
 function compact_err(io::IO, exstack::Base.ExceptionStack; index = 1, kwargs...)
+    _validate_options(NamedTuple(kwargs), "compact_err")
     isempty(exstack) && (println(io, "No exception recorded."); return nothing)
     pos = clamp(length(exstack) - index + 1, 1, length(exstack))
     entry = exstack[pos]
@@ -218,11 +241,12 @@ end
 Execute `f()`. On exception, return a `CompactError` instead of propagating an unfiltered trace.
 """
 function try_compact(f; kwargs...)
+    opts = _validate_options(NamedTuple(kwargs), "try_compact")
     try
         return f()
     catch e
         e isa InterruptException && rethrow()
-        return CompactError(e, catch_backtrace(); kwargs...)
+        return CompactError(e, catch_backtrace(), opts)
     end
 end
 
@@ -241,19 +265,28 @@ macro compact(args...)
         if !(a isa Expr && a.head === :(=) && length(a.args) == 2 && a.args[1] isa Symbol)
             throw(ArgumentError("@compact options must be `key=value` pairs, got $(repr(a))"))
         end
-        push!(kws, Expr(:kw, a.args[1], esc(a.args[2])))
+        k = a.args[1]
+        k in _OPTION_KEYS || throw(ArgumentError("unknown option :$k for @compact"))
+        push!(kws, Expr(:(=), k, esc(a.args[2])))
     end
-    errsym = gensym(:err)
-    catch_body = Expr(
-        :block,
-        Expr(:&&, Expr(:call, GlobalRef(Base, :isa), errsym, GlobalRef(Base, :InterruptException)), Expr(:call, GlobalRef(Base, :rethrow))),
-        Expr(
-            :call,
-            CompactError,
-            Expr(:parameters, kws...),
-            errsym,
-            Expr(:call, GlobalRef(Base, :catch_backtrace)),
-        ),
-    )
-    return Expr(:try, esc(expr), errsym, catch_body)
+    if isempty(kws)
+        return quote
+            try
+                $(esc(expr))
+            catch err
+                err isa Base.InterruptException && Base.rethrow()
+                CompactError(err, Base.catch_backtrace(), $(NamedTuple()))
+            end
+        end
+    end
+    return quote
+        let opts = $_validate_options($(Expr(:tuple, kws...)), "@compact")
+            try
+                $(esc(expr))
+            catch err
+                err isa Base.InterruptException && Base.rethrow()
+                CompactError(err, Base.catch_backtrace(), opts)
+            end
+        end
+    end
 end

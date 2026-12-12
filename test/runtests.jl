@@ -167,7 +167,8 @@ end
             catch_backtrace()
         end
         @test occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (), max_frames = -1))
-        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base.Broadcast,), max_frames = -1))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = Base.Broadcast, max_frames = -1))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = :Broadcast, max_frames = -1))
         @test !occursin("Base", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base, Core, Test), max_frames = -1))
 
         # ExceptionStack input (non-empty, empty, and nothing backtrace).
@@ -309,8 +310,10 @@ end
         @test_throws InterruptException try_compact(() -> throw(InterruptException()))
         @test_throws InterruptException (@compact throw(InterruptException()))
 
-        # Malformed @compact option throws ArgumentError at macro expansion time.
+        # Eager option validation.
         @test_throws ArgumentError macroexpand(@__MODULE__, :(@compact bad_arg error("x")))
+        @test_throws ArgumentError macroexpand(@__MODULE__, :(@compact bogus_opt=1 1 + 1))
+        @test_throws ArgumentError (@compact signatures=:bogus 1 + 1)
 
         buf = IOBuffer()
         try

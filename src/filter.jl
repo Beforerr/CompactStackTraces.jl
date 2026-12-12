@@ -11,9 +11,31 @@ const DEFAULT_DROP_MODULES = (
     :CompactStackTraces,
 )
 
+const _OPTION_KEYS = (
+    :max_frames,
+    :max_error_lines,
+    :max_width,
+    :signatures,
+    :root,
+    :drop_modules,
+    :keep_modules,
+)
+
 function _norm_modules(mods)
+    mods isa Module && return (nameof(mods),)
+    mods isa Symbol && return (mods,)
     all(x -> x isa Symbol, mods) && return mods
-    return Symbol[m isa Module ? nameof(m) : m for m in mods]
+    out = Symbol[]
+    for m in mods
+        if m isa Module
+            push!(out, nameof(m))
+        elseif m isa Symbol
+            push!(out, m)
+        else
+            throw(ArgumentError("module entry must be Symbol or Module, got $(repr(m))"))
+        end
+    end
+    return out
 end
 
 function _to_stacktrace(bt)
