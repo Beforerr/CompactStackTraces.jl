@@ -10,12 +10,14 @@ const _FRAME_OLD_REPEAT_RE = r"^\s*---\s*the last (?:(\d+) lines are|line is) re
 const _FRAME_HIDDEN_RE = r"^\s*…\s*\((\d+)\s+frames?\s+hidden\)\s*$"
 
 mutable struct _ParsedFrame
+    num::Int
     sig::String
     mod::Union{String, Nothing}
     raw_file::String
     line_suffix::String
     inlined::Bool
     count::Int
+    end_num::Int
 end
 
 function _parse_loc_part(rhs::AbstractString)
@@ -98,7 +100,7 @@ function _parse_trace_block(lines, i::Int)
     n = length(lines)
     frames = _ParsedFrame[]
     cycle_start = 0
-    pre_hidden = 0
+    trailing_hidden = 0
 
     while i <= n
         l = lines[i]
@@ -106,6 +108,7 @@ function _parse_trace_block(lines, i::Int)
         hm = match(_FRAME_HEADER_RE, l)
         if hm !== nothing
             box = hm.captures[1]
+            num = parse(Int, hm.captures[2])
             rest = strip(String(hm.captures[3]))
             if box == "┌" || box == "╭"
                 cycle_start = length(frames) + 1
@@ -132,12 +135,15 @@ function _parse_trace_block(lines, i::Int)
                 end
             end
             if parsed === nothing
-                push!(frames, _ParsedFrame(sig, nothing, "", "", false, count))
+                push!(frames, _ParsedFrame(num, sig, nothing, "", "", false, count, num + count - 1))
             else
                 frame_count = parsed.count > 1 ? parsed.count : count
                 push!(
                     frames,
-                    _ParsedFrame(sig, parsed.mod, parsed.raw_file, parsed.line_suffix, parsed.inlined, frame_count),
+                    _ParsedFrame(
+                        num, sig, parsed.mod, parsed.raw_file, parsed.line_suffix,
+                        parsed.inlined, frame_count, num + frame_count - 1,
+                    ),
                 )
             end
             continue
@@ -148,8 +154,11 @@ function _parse_trace_block(lines, i::Int)
             rep_n = parse(Int, rm.captures[1])
             if !isempty(frames)
                 start_idx = (cycle_start > 0 && cycle_start <= length(frames)) ? cycle_start : length(frames)
+                cycle_len = length(frames) - start_idx + 1
+                cycle_end = frames[start_idx].num + cycle_len * rep_n - 1
                 for k in start_idx:length(frames)
                     frames[k].count = max(frames[k].count, rep_n)
+                    frames[k].end_num = max(frames[k].end_num, cycle_end)
                 end
             end
             cycle_start = 0
@@ -163,8 +172,11 @@ function _parse_trace_block(lines, i::Int)
             more_n = parse(Int, orm.captures[2])
             if !isempty(frames)
                 start_idx = max(1, length(frames) - cycle_len + 1)
+                actual_len = length(frames) - start_idx + 1
+                cycle_end = frames[start_idx].num + actual_len * (frames[start_idx].count + more_n) - 1
                 for k in start_idx:length(frames)
                     frames[k].count += more_n
+                    frames[k].end_num = max(frames[k].end_num, cycle_end)
                 end
             end
             cycle_start = 0
@@ -174,7 +186,7 @@ function _parse_trace_block(lines, i::Int)
 
         hd = match(_FRAME_HIDDEN_RE, l)
         if hd !== nothing
-            pre_hidden += parse(Int, hd.captures[1])
+            trailing_hidden += parse(Int, hd.captures[1])
             i += 1
             continue
         end
@@ -186,26 +198,29 @@ function _parse_trace_block(lines, i::Int)
         end
     end
 
-    return frames, pre_hidden, i
+    return frames, trailing_hidden, i
 end
 
-function _filter_parsed_frames(frames, pre_hidden::Int, cfg::_PathConfig, opts::_Options)
+function _filter_parsed_frames(frames, trailing_hidden::Int, cfg::_PathConfig, opts::_Options)
     kept = Tuple{_ParsedFrame, String}[]
     kept_prio = _FramePriority[]
-    hidden = pre_hidden
+    total = trailing_hidden + (isempty(frames) ? 0 : frames[end].end_num)
     for (idx, fr) in enumerate(frames)
         compacted_file = _compact_path(fr.raw_file, cfg)
         priority = _frame_priority(fr.raw_file, cfg)
         if idx > 1 && !_should_keep_frame(fr.raw_file, fr.mod, priority == _Project, cfg, opts, compacted_file)
-            hidden += fr.count
             continue
         end
 
         loc = string(compacted_file, fr.line_suffix)
         if !isempty(kept)
             prev_fr, prev_loc = kept[end]
-            if prev_fr.sig == fr.sig && prev_fr.mod == fr.mod && prev_loc == loc
+            if prev_fr.end_num == prev_fr.num + prev_fr.count - 1 &&
+                    fr.end_num == fr.num + fr.count - 1 &&
+                    prev_fr.num + prev_fr.count == fr.num &&
+                    prev_fr.sig == fr.sig && prev_fr.mod == fr.mod && prev_loc == loc
                 prev_fr.count += fr.count
+                prev_fr.end_num = fr.end_num
                 continue
             end
         end
@@ -213,13 +228,15 @@ function _filter_parsed_frames(frames, pre_hidden::Int, cfg::_PathConfig, opts::
         push!(kept_prio, priority)
     end
 
-    hidden += _cap_kept_frames!(kept, kept_prio, opts.max_frames, x -> x[1].count)
-    return kept, hidden
+    _cap_kept_frames!(kept, kept_prio, opts.max_frames)
+    return kept, total
 end
 
-function _render_parsed_trace!(out, kept, hidden::Int, indent::String, opts::_Options)
+function _render_parsed_trace!(out, kept, total::Int, indent::String, opts::_Options)
     prefix = string(indent, "  ")
-    for (idx, (fr, loc)) in enumerate(kept)
+    last_visible = 0
+    idx_width = isempty(kept) ? 0 : ndigits(kept[end][1].num) + 2
+    for (fr, loc) in kept
         sig = if opts.signatures === :none
             _strip_signature_args(fr.sig)
         elseif opts.signatures === :short
@@ -228,10 +245,11 @@ function _render_parsed_trace!(out, kept, hidden::Int, indent::String, opts::_Op
             fr.sig
         end
         mod_str = fr.mod === nothing ? "" : fr.mod
-        push!(out, _format_frame_line(prefix, idx, sig, mod_str, loc, fr.inlined, fr.count))
+        push!(out, _format_frame_line(prefix, fr.num, sig, mod_str, loc, fr.inlined, fr.count, idx_width))
+        last_visible = fr.end_num
     end
-    if hidden > 0
-        push!(out, _format_hidden_line(prefix, hidden))
+    if total > last_visible
+        push!(out, _format_hidden_line(prefix, total - last_visible))
     end
     return nothing
 end
@@ -250,9 +268,9 @@ function _compact_text(raw_str::String, cfg::_PathConfig, opts::_Options)
         if sh !== nothing
             indent = String(sh.captures[1])
             push!(out, line)
-            frames, pre_hidden, i = _parse_trace_block(lines, i + 1)
-            kept, hidden = _filter_parsed_frames(frames, pre_hidden, cfg, opts)
-            _render_parsed_trace!(out, kept, hidden, indent, opts)
+            frames, trailing_hidden, i = _parse_trace_block(lines, i + 1)
+            kept, total = _filter_parsed_frames(frames, trailing_hidden, cfg, opts)
+            _render_parsed_trace!(out, kept, total, indent, opts)
             continue
         end
 

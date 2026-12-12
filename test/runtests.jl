@@ -189,6 +189,20 @@ end
         @test names(6) == [:dep_throw, :dep_entry, :dev_call, :proj_call, :repl_top, :nb_top]
         @test names(nothing; keep_modules = :DepPkg) == [:dep_throw, :dep_mid, :dep_entry, :proj_call, :repl_top, :nb_top]
 
+        c_frame = StackTraces.StackFrame(:jl_apply, Symbol("c.c"), 1, nothing, true, false, 0)
+        st_gap = [
+            c_frame,
+            sf(:a, Symbol("src/a.jl"), 1),
+            sf(:dropped, Symbol("/opt/julia/share/julia/base/broadcast.jl"), 2),
+            sf(:a, Symbol("src/a.jl"), 1),
+            (sf(:pad, Symbol("/opt/julia/share/julia/base/broadcast.jl"), i) for i in 1:6)...,
+            sf(:bottom, Symbol("src/b.jl"), 10),
+        ]
+        gap_out = format_stacktrace(st_gap; max_frames = nothing)
+        @test gap_out == "   [1] a @ src/a.jl:1\n   [3] a @ src/a.jl:1\n  [10] bottom @ src/b.jl:10\n"
+        @test format_stacktrace(st_gap; max_frames = 2) ==
+            "  [1] a @ src/a.jl:1\n  [3] a @ src/a.jl:1\n  … (7 frames hidden)\n"
+
         # cut frames at and below the REPL eval entry
         st_repl = [
             sf(:error, Symbol("error.jl"), 56),
@@ -317,11 +331,7 @@ end
         """
         proj_root = joinpath(homedir(), "proj")
         out = compact_text(raw; root = proj_root)
-        @test occursin("[1] foo(x::MyType) @ MyPkg src/foo.jl:12:5", out)
-        @test occursin("[2] top-level scope @ test/runtests.jl:44", out)
-        @test !occursin("Base.Broadcast", out)
-        @test !occursin("TestItemRunner", out)
-        @test occursin("3 frames hidden", out)
+        @test occursin("[1] foo(x::MyType) @ MyPkg src/foo.jl:12:5\n  [3] top-level scope @ test/runtests.jl:44\n  … (2 frames hidden)", out)
 
         # Single-line format_error output is parsed and filtered by drop_modules.
         single_line = """
@@ -338,8 +348,8 @@ end
         )
         @test occursin("[1] check(::Int64) @ Main src/a.jl:4 [inlined]", filtered_sl)
         @test !occursin("NoisyMod", filtered_sl)
-        @test occursin("[2] caller(::Int64) @ MyPkg src/b.jl:12", filtered_sl)
-        @test occursin("1 frame hidden", filtered_sl)
+        @test occursin("  [3] caller(::Int64) @ MyPkg src/b.jl:12", filtered_sl)
+        @test !occursin("hidden)", filtered_sl)
 
         # keep_modules works identically in compact_text.
         kept_mod = compact_text(
@@ -369,8 +379,9 @@ end
         """
         rep_out = compact_text(rep_raw; root = proj_root)
         @test occursin("[2] f(n::Int64) @ Main src/rec.jl:2 (×6)", rep_out)
-        @test occursin("[3] g(n::Int64) @ Main src/rec.jl:5 (×3)", rep_out)
-        @test occursin("[4] h(n::Int64) @ Main src/rec.jl:8 (×4)", rep_out)
+        @test occursin("[8] g(n::Int64) @ Main src/rec.jl:5 (×3)", rep_out)
+        @test occursin("[11] h(n::Int64) @ Main src/rec.jl:8 (×4)", rep_out)
+        @test compact_text(rep_out) == rep_out
 
         # UTF-8 characters immediately before [inlined] or (×N) don't cause StringIndexError.
         utf8_trace = "Stacktrace:\n  [1] α @ Main Σ [inlined] (×2)\n"
@@ -403,6 +414,27 @@ end
         old_none = compact_text(old_rep; root = proj_root, signatures = :none)
         @test occursin("[1] f @ MyPkg src/a.jl:1 (×5)", old_none)
         @test occursin("[2] (::_MyFunctor) @ MyPkg src/a.jl:2 (×5)", old_none)
+        @test occursin("… (10 frames hidden)", compact_text(old_rep; root = proj_root, max_frames = 0))
+
+        # Multi-frame box-drawn cycle spans cycle_len * rep_n frames for trailing hidden counts and doesn't merge across dropped cycle members.
+        cycle_raw = """
+        Stacktrace:
+          [1] error(s::String)
+            @ Base error.jl:56
+        ┌ [2] f(n::Int64)
+        │   @ Main ~/proj/src/rec.jl:2
+        ├ [3] g(n::Int64)
+        │   @ Base base/essentials.jl:10
+        ╰──── repeated 60 times
+          [122] f(n::Int64)
+            @ Main ~/proj/src/rec.jl:2
+          [123] top-level scope
+            @ ~/proj/test/runtests.jl:4
+        """
+        @test compact_text(cycle_raw; root = proj_root, max_frames = 2) ==
+            "Stacktrace:\n  [1] error(s::String) @ Base error.jl:56\n  [2] f(n::Int64) @ Main src/rec.jl:2 (×60)\n  … (2 frames hidden)\n"
+        @test compact_text(cycle_raw; root = proj_root, max_frames = nothing) ==
+            "Stacktrace:\n    [1] error(s::String) @ Base error.jl:56\n    [2] f(n::Int64) @ Main src/rec.jl:2 (×60)\n  [122] f(n::Int64) @ Main src/rec.jl:2\n  [123] top-level scope @ test/runtests.jl:4\n"
 
         # OSC 8 terminal hyperlinks and singular legacy repeat lines.
         osc_rep = "ErrorException: link\nStacktrace:\n  [1] f(x::Int)\n    @ MyPkg \e]8;;file:///Users/u/proj/src/a.jl\e\\~/proj/src/a.jl:12\e]8;;\e\\\n--- the last line is repeated 1 more time ---\n"
@@ -419,7 +451,20 @@ end
           [4] user_call() @ MyPkg ~/proj/src/user.jl:10
         """
         deep_out = compact_text(deep_dep; root = proj_root, max_frames = 3)
-        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [2] dep_entry() @ DepPkg DepPkg/src/c.jl:3\n  [3] user_call() @ MyPkg src/user.jl:10\n  … (1 frame hidden)", deep_out)
+        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [3] dep_entry() @ DepPkg DepPkg/src/c.jl:3\n  [4] user_call() @ MyPkg src/user.jl:10", deep_out)
+        @test occursin("Stacktrace:\n  … (4 frames hidden)", compact_text(deep_out; max_frames = 0))
+
+        # Re-compacting a trace with relative project paths preserves project priority.
+        repo_root = dirname(@__DIR__)
+        repo_out = compact_text(replace(deep_dep, "~/proj/src/user.jl" => joinpath(repo_root, "src", "filter.jl")); root = repo_root, max_frames = 3)
+        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [4] user_call() @ MyPkg src/filter.jl:10", compact_text(repo_out; root = repo_root, max_frames = 2))
+
+        # Non-adjacent identical frames are not collapsed; sparse numbers round-trip and drive trailing hidden counts.
+        cross_gap = "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  [2] invoke() @ Base base/essentials.jl:10\n  [3] step() @ MyPkg src/a.jl:1\n"
+        @test compact_text(cross_gap) == "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  [3] step() @ MyPkg src/a.jl:1\n"
+        sparse = "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  [9] step() @ MyPkg src/a.jl:1\n"
+        @test compact_text(sparse) == sparse
+        @test compact_text(sparse; max_frames = 1) == "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  … (8 frames hidden)\n"
     end
 
     @testset "CompactTestSet" begin

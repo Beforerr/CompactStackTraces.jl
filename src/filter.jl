@@ -138,13 +138,12 @@ end
 
 # Rank the call immediately above a user frame ahead of other dependencies.
 # Select by tier, then compact in call order.
-function _cap_kept_frames!(kept, priority, max_frames, count_fn)
+function _cap_kept_frames!(kept, priority, max_frames)
     n = length(kept)
-    (isnothing(max_frames) || n <= max_frames) && return 0
+    (isnothing(max_frames) || n <= max_frames) && return
     if max_frames == 0
-        hidden = sum(count_fn, kept; init = 0)
         empty!(kept)
-        return hidden
+        return
     end
 
     priority[1] = _ThrowSite
@@ -165,35 +164,36 @@ function _cap_kept_frames!(kept, priority, max_frames, count_fn)
         end
     end
 
-    hidden = sum(count_fn(kept[i]) for i in 1:n if !selected[i]; init = 0)
     keepat!(kept, selected)
-    return hidden
 end
 
 function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, opts::_Options)
     # Normalize frames as Julia's own `Stacktrace:` display does
     frames = Vector{Tuple{StackTraces.StackFrame, Int}}(Base.process_backtrace(Base.scrub_repl_backtrace(st)))
-    kept = Tuple{StackTraces.StackFrame, Int}[]
+    kept = Tuple{StackTraces.StackFrame, Int, Int}[]
     kept_prio = _FramePriority[]
-    n_hidden = 0
-
-    for (idx, (frame, cnt)) in enumerate(frames)
+    total = 0
+    for (frame, cnt) in frames
+        idx = total + 1
+        total += cnt
         file = string(frame.file)
         priority = _frame_priority(file, cfg)
         if idx > 1 && !_should_keep_frame(file, Base.parentmodule(frame), priority == _Project, cfg, opts)
-            n_hidden += cnt
             continue
         end
-        if !isempty(kept) && _same_frame(kept[end][1], frame)
-            kept[end] = (kept[end][1], kept[end][2] + cnt)
-        else
-            push!(kept, (frame, cnt))
-            push!(kept_prio, priority)
+        if !isempty(kept)
+            prev, start, count = kept[end]
+            if start + count == idx && _same_frame(prev, frame)
+                kept[end] = (prev, start, count + cnt)
+                continue
+            end
         end
+        push!(kept, (frame, idx, cnt))
+        push!(kept_prio, priority)
     end
 
-    n_hidden += _cap_kept_frames!(kept, kept_prio, opts.max_frames, last)
-    return kept, n_hidden
+    _cap_kept_frames!(kept, kept_prio, opts.max_frames)
+    return kept, total
 end
 
 function filter_stacktrace(@nospecialize(bt); kwargs...)
@@ -201,5 +201,5 @@ function filter_stacktrace(@nospecialize(bt); kwargs...)
     opts, root = _options(kwargs, "filter_stacktrace")
     cfg = _norm_path_config(root, homedir())
     kept, _ = _filter_frames(_to_stacktrace(bt), cfg, opts)
-    return [f for (f, _) in kept]
+    return [f for (f, _, _) in kept]
 end

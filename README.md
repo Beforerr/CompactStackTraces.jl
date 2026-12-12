@@ -16,15 +16,17 @@ catch
 end
 ```
 
-Output (instead of ~20 `Base.Broadcast` frames):
+Example output:
 
 ```text
 ERROR: ArgumentError: expected x ≥ 0
 Stacktrace:
-  [1] check(x::Int64) @ Main none:4 [inlined]
-  [2] process(xs::Vector) @ Main none:5
-  … (18 frames hidden)
+   [1] check(x::Int64) @ Main none:4 [inlined]
+  [12] process(xs::Vector) @ Main none:5
+  … (1 frame hidden)
 ```
+
+Frame numbers preserve original positions (skipping 10 `Base.Broadcast` frames between `[1]` and `[12]`); the trailing count covers frames after the last displayed frame.
 
 ## Inspect errors
 

@@ -12,31 +12,35 @@ function format_signature(frame::StackTraces.StackFrame; signatures = :short)
     end
 end
 
-function _format_frame_line(prefix, idx, sig, mod_str, loc, inlined, cnt)
+function _format_frame_line(prefix, idx, sig, mod_str, loc, inlined, cnt, width)
+    label = lpad(string("[", idx, "]"), width)
     mod_part = isempty(mod_str) ? "" : string(mod_str, " ")
     loc_part = isempty(loc) ? "" : string(" @ ", mod_part, loc)
     inlined_str = inlined ? " [inlined]" : ""
     rep_str = cnt > 1 ? string(" (×", cnt, ")") : ""
-    return string(prefix, "[", idx, "] ", sig, loc_part, inlined_str, rep_str)
+    return string(prefix, label, " ", sig, loc_part, inlined_str, rep_str)
 end
 
 _format_hidden_line(prefix, n_hidden) =
     string(prefix, "… (", n_hidden, n_hidden == 1 ? " frame hidden)" : " frames hidden)")
 
 function _write_stacktrace(@nospecialize(io), st, cfg, opts)
-    kept, n_hidden = _filter_frames(st, cfg, opts)
+    kept, total = _filter_frames(st, cfg, opts)
+    idx_width = isempty(kept) ? 0 : ndigits(kept[end][2]) + 2
+    last_visible = 0
 
-    for (idx, (frame, cnt)) in enumerate(kept)
+    for (frame, orig_idx, cnt) in kept
         sig = format_signature(frame; signatures = opts.signatures)
         m = Base.parentmodule(frame)
         mod_str = m === nothing ? "" : string(m)
         loc = _compact_path(string(frame.file), cfg)
         line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
-        println(io, _format_frame_line("  ", idx, sig, mod_str, line_str, frame.inlined, cnt))
+        println(io, _format_frame_line("  ", orig_idx, sig, mod_str, line_str, frame.inlined, cnt, idx_width))
+        last_visible = orig_idx + cnt - 1
     end
 
-    if n_hidden > 0
-        println(io, _format_hidden_line("  ", n_hidden))
+    if total > last_visible
+        println(io, _format_hidden_line("  ", total - last_visible))
     end
     return nothing
 end
@@ -77,7 +81,9 @@ end
     format_error([io::IO], exstack::Base.ExceptionStack; kwargs...)
 
 Print (or return as `String` when `io` is omitted) a compact exception message followed by
-a filtered stacktrace. Embedded stacktraces in `showerror` output (such as `TaskFailedException` or
+a filtered stacktrace.
+
+Embedded stacktraces in `showerror` output (such as `TaskFailedException` or
 `CompositeException`) are compacted with the same options.
 
 # Keyword Arguments
