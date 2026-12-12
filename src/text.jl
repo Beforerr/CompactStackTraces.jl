@@ -194,14 +194,7 @@ function _filter_parsed_frames(frames, pre_hidden::Int, cfg::_PathConfig, opts::
     hidden = pre_hidden
     for (idx, fr) in enumerate(frames)
         compacted_file = _compact_path(fr.raw_file, cfg)
-        is_under_root = _is_under_root(fr.raw_file, cfg)
-        mod_name = fr.mod === nothing ? nothing : Symbol(last(split(fr.mod, '.')))
-        root_mod = fr.mod === nothing ? _infer_root_mod_from_path(compacted_file, fr.raw_file, cfg) : Symbol(first(split(fr.mod, '.')))
-        has_path_sep = occursin('/', fr.raw_file) || occursin('\\', fr.raw_file)
-
-        keep = idx == 1 ||
-            _should_keep_frame(is_under_root, mod_name, root_mod, has_path_sep, opts)
-        if !keep
+        if idx > 1 && !_should_keep_frame(fr.raw_file, fr.mod, _is_under_root(fr.raw_file, cfg), cfg, opts, compacted_file)
             hidden += fr.count
             continue
         end

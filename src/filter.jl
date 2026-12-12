@@ -98,50 +98,31 @@ function _to_stacktrace(@nospecialize(bt))
     end
 end
 
-function _root_module_name(m::Union{Module, Nothing})
-    m === nothing && return nothing
-    return nameof(Base.moduleroot(m))
-end
-
 function _same_frame(a::StackTraces.StackFrame, b::StackTraces.StackFrame)
     return a.func === b.func && a.file === b.file && a.line == b.line
 end
 
-function _should_keep_frame(is_under_root, mod_name, root_mod, has_path_sep, opts)
-    in_keep = !isempty(opts.keep_modules) && (
-        (mod_name !== nothing && mod_name in opts.keep_modules) ||
-        (root_mod !== nothing && root_mod in opts.keep_modules)
-    )
-    in_keep && return true
-
-    if (mod_name !== nothing && mod_name in opts.drop_modules) ||
-       (root_mod !== nothing && root_mod in opts.drop_modules)
-        return false
+function _should_keep_frame(file, mod, is_under_root, cfg, opts, loc = nothing)
+    if mod isa Module
+        mod_name = nameof(mod)
+        root_mod = nameof(Base.moduleroot(mod))
+    elseif mod === nothing
+        mod_name = nothing
+        loc === nothing && (loc = _compact_path(file, cfg))
+        root_mod = _infer_root_mod_from_path(loc, file, cfg)
+    else
+        parts = split(mod, '.')
+        mod_name = Symbol(last(parts))
+        root_mod = Symbol(first(parts))
     end
 
-    if !isempty(opts.keep_modules)
-        return is_under_root
-    end
-
+    (mod_name in opts.keep_modules || root_mod in opts.keep_modules) && return true
+    (mod_name in opts.drop_modules || root_mod in opts.drop_modules) && return false
     is_under_root && return true
-    root_mod !== nothing && return true
+    isempty(opts.keep_modules) || return false
 
-    # Frames without module info from bare Base/runtime filenames (e.g. broadcast.jl, simdloop.jl, none).
-    return has_path_sep
-end
-
-function _keep_frame(frame::StackTraces.StackFrame, cfg::_PathConfig, opts::_Options)
-    is_under_root = _is_under_root(frame.file, cfg)
-    m = Base.parentmodule(frame)
-    mod_name = m === nothing ? nothing : nameof(m)
-    root_mod = _root_module_name(m)
-    fstr = string(frame.file)
-    if root_mod === nothing
-        loc = _compact_path(fstr, cfg)
-        root_mod = _infer_root_mod_from_path(loc, fstr, cfg)
-    end
-    has_path_sep = occursin('/', fstr) || occursin('\\', fstr)
-    return _should_keep_frame(is_under_root, mod_name, root_mod, has_path_sep, opts)
+    # Bare runtime filenames such as broadcast.jl have no module or path prefix.
+    return root_mod !== nothing || occursin('/', file) || occursin('\\', file)
 end
 
 function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, opts::_Options)
@@ -149,8 +130,8 @@ function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, op
     n_hidden = 0
 
     for (idx, frame) in enumerate(st)
-        is_kept = idx == 1 || _keep_frame(frame, cfg, opts)
-        if !is_kept
+        file = string(frame.file)
+        if idx > 1 && !_should_keep_frame(file, Base.parentmodule(frame), _is_under_root(file, cfg), cfg, opts)
             n_hidden += 1
             continue
         end
