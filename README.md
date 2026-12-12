@@ -1,8 +1,7 @@
 # CompactStackTraces.jl
 
-Julia stacktraces are often buried in runtime frames, long paths, and verbose
-type parameters. CompactStackTraces provides concise error output
-focused on your code.
+Julia stacktraces are often buried in runtime frames, long paths, and verbose type parameters.
+CompactStackTraces provides concise error output focused on your code.
 
 ```julia
 using CompactStackTraces
@@ -20,7 +19,7 @@ end
 Output (instead of ~20 `Base.Broadcast` frames):
 
 ```text
-ArgumentError: expected x ≥ 0
+ERROR: ArgumentError: expected x ≥ 0
 Stacktrace:
   [1] check(x::Int64) @ Main none:4 [inlined]
   [2] process(xs::Vector) @ Main none:5

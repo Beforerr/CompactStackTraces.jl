@@ -1,5 +1,5 @@
-"""Module names excluded by default. Pass `drop_modules` to override them per call."""
-const DEFAULT_DROP_MODULES = [
+"""Module names excluded by default. Mutate (`push!`/`delete!`) to change session defaults, or pass `drop_modules` per call."""
+const DEFAULT_DROP_MODULES = Set{Symbol}([
     :Core,
     :Compiler,
     :Base,
@@ -9,12 +9,14 @@ const DEFAULT_DROP_MODULES = [
     :REPL,
     :Pkg,
     :VSCodeServer,
-]
+])
+
+const _EMPTY_MODULES = Set{Symbol}()
 
 function _norm_modules(@nospecialize(mods))
-    mods isa Module && return Symbol[nameof(mods)]
-    mods isa Symbol && return Symbol[mods]
-    out = Symbol[]
+    mods isa Module && return Set{Symbol}((nameof(mods),))
+    mods isa Symbol && return Set{Symbol}((mods,))
+    out = Set{Symbol}()
     for m in mods
         if m isa Module
             push!(out, nameof(m))
@@ -37,8 +39,8 @@ end
 struct _Options
     max_frames::Union{Int, Nothing}
     signatures::Symbol
-    drop_modules::Vector{Symbol}
-    keep_modules::Vector{Symbol}
+    drop_modules::Set{Symbol}
+    keep_modules::Set{Symbol}
 end
 
 const _OPTION_KEYS = (fieldnames(_Options)..., :root)
@@ -57,10 +59,10 @@ function _overrides(@nospecialize(opts::NamedTuple), caller)
     if haskey(opts, :root) && !(opts.root isa AbstractString)
         throw(ArgumentError("root must be an AbstractString for $caller, got $(repr(opts.root))"))
     end
-    if haskey(opts, :drop_modules) && !(opts.drop_modules isa Vector{Symbol})
+    if haskey(opts, :drop_modules) && !(opts.drop_modules isa Set{Symbol})
         opts = merge(opts, (; drop_modules = _norm_modules(opts.drop_modules)))
     end
-    if haskey(opts, :keep_modules) && !(opts.keep_modules isa Vector{Symbol})
+    if haskey(opts, :keep_modules) && !(opts.keep_modules isa Set{Symbol})
         opts = merge(opts, (; keep_modules = _norm_modules(opts.keep_modules)))
     end
     return opts
@@ -72,7 +74,7 @@ function _options(@nospecialize(kwargs), caller)
         get(kw, :max_frames, 8),
         get(kw, :signatures, :short),
         get(kw, :drop_modules, DEFAULT_DROP_MODULES),
-        get(kw, :keep_modules, Symbol[]),
+        get(kw, :keep_modules, _EMPTY_MODULES),
     )
     return opts, haskey(kw, :root) ? kw.root : pwd()
 end
@@ -192,13 +194,6 @@ function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, op
     return kept, n_hidden
 end
 
-"""
-    filter_stacktrace(bt; kwargs...) -> Vector{StackTraces.StackFrame}
-
-Filter a raw `backtrace()`, `StackTrace`, or `Base.ExceptionStack` to the frames most
-relevant to user code, dropping C frames and collapsing consecutive identical frames.
-Accepts the same keyword options as [`format_error`](@ref) except `signatures`.
-"""
 function filter_stacktrace(@nospecialize(bt); kwargs...)
     haskey(kwargs, :signatures) && throw(ArgumentError("unknown option :signatures for filter_stacktrace"))
     opts, root = _options(kwargs, "filter_stacktrace")

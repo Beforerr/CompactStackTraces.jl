@@ -1,6 +1,7 @@
 using Test
 using CompactStackTraces
-using CompactStackTraces: compact_path, compact_paths_in_text, format_signature
+using CompactStackTraces: compact_path, compact_paths_in_text, compact_text,
+    filter_stacktrace, format_stacktrace
 
 function _recurse_throw(n::Int)
     n <= 0 && throw(ArgumentError("boom"))

@@ -1,11 +1,3 @@
-"""
-    format_signature(frame::StackTraces.StackFrame; signatures=:short) :: String
-
-Format a `StackFrame`'s call signature:
-- `:none`: function name only (`f`)
-- `:short`: call signature with parametric type arguments stripped (`f(x::Vector, y::Int)`)
-- `:full`: Julia's full `show_spec_linfo` signature
-"""
 function format_signature(frame::StackTraces.StackFrame; signatures = :short)
     _validate_signatures(signatures)
     fname = string(frame.func)
@@ -91,9 +83,9 @@ a filtered stacktrace. Embedded stacktraces in `showerror` output (such as `Task
 # Keyword Arguments
 - `max_frames = 8`: maximum frames to show (`nothing` for unlimited); capping prioritizes
   the throw site, project/interactive files, depot `dev/` packages, and dependency boundary frames.
-- `signatures = :short`: `:none`, `:short` (strip type parameters), or `:full`.
+- `signatures = :short`: `:none` (name only), `:short` (strip type parameters), or `:full`.
 - `root = pwd()`: project root for path shortening; files under `root` are kept unless excluded by `drop_modules`.
-- `drop_modules = DEFAULT_DROP_MODULES`: modules (`Symbol` or `Module`) to exclude.
+- `drop_modules = CompactStackTraces.DEFAULT_DROP_MODULES`: modules (`Symbol` or `Module`) to exclude.
 - `keep_modules = ()`: if non-empty, restrict callers to project/interactive files and the listed modules (overrides `drop_modules`).
 """
 function format_error(@nospecialize(io::IO), @nospecialize(ex), @nospecialize(bt) = nothing; kwargs...)
