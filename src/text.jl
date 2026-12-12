@@ -264,12 +264,10 @@ function _compact_text(raw_str::String, cfg::_PathConfig, opts::_Options)
 end
 
 """
-    compact_text(str; max_frames=8, signatures=:short, root=pwd(),
-                 drop_modules=DEFAULT_DROP_MODULES, keep_modules=()) -> String
+    compact_text(str; kwargs...) -> String
 
-Compact rendered Julia error and stacktrace text (for example `Test.Error` strings
-or captured subprocess output) using the same path contraction, module filtering, and frame
-capping rules as `format_error`.
+Compact already-rendered Julia error and stacktrace text (for example `Test.Error` strings
+or captured subprocess output). See [`format_error`](@ref) for keyword options.
 """
 function compact_text(str::AbstractString; kwargs...)
     opts, root = _options(kwargs, "compact_text")

@@ -13,7 +13,6 @@ const DEFAULT_DROP_MODULES = Symbol[
     :REPL,
     :Pkg,
     :VSCodeServer,
-    :CompactStackTraces,
 ]
 
 const _NO_MODULES = Symbol[]
@@ -50,7 +49,7 @@ end
 
 const _OPTION_KEYS = (fieldnames(_Options)..., :root)
 
-# Keep only explicit overrides for deferred rendering and nested testsets.
+# Nested testsets inherit only explicit overrides.
 # Materialize module iterators here so validation cannot exhaust them.
 function _overrides(@nospecialize(opts::NamedTuple), caller)
     for k in keys(opts)
@@ -204,14 +203,7 @@ end
 
 Filter a raw `backtrace()`, `StackTrace`, or `Base.ExceptionStack` to the frames most
 relevant to user code, dropping C frames and collapsing consecutive identical frames.
-
-# Keyword Arguments
-- `max_frames = 8`: maximum frames to retain (`nothing` for unlimited); capping prioritizes
-  the throw site, project/interactive files, depot `dev/` packages, and dependency boundary frames.
-- `root = pwd()`: files under `root` are kept unless excluded by `drop_modules`.
-- `drop_modules = DEFAULT_DROP_MODULES`: module names (`Symbol` or `Module`) to exclude (matches root or leaf module).
-- `keep_modules = ()`: if non-empty, restrict callers to project files, interactive
-  inputs and the listed modules (`Symbol` or `Module`). Listed modules override `drop_modules`.
+Accepts the same keyword options as [`format_error`](@ref) except `signatures`.
 """
 function filter_stacktrace(@nospecialize(bt); kwargs...)
     haskey(kwargs, :signatures) && throw(ArgumentError("unknown option :signatures for filter_stacktrace"))

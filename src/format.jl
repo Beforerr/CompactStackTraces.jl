@@ -1,9 +1,9 @@
 """
-    format_signature(frame::StackTraces.StackFrame; signatures=:short) -> String
+    format_signature(frame::StackTraces.StackFrame; signatures=:short) :: String
 
 Format a `StackFrame`'s call signature:
-- `:none`: function name only (`_evaluate`)
-- `:short`: call signature with parametric type arguments stripped (`_evaluate(m::SphericalHarmonicModel, v::FrameVector)`)
+- `:none`: function name only (`f`)
+- `:short`: call signature with parametric type arguments stripped (`f(x::Vector, y::Int)`)
 - `:full`: Julia's full `show_spec_linfo` signature
 """
 function format_signature(frame::StackTraces.StackFrame; signatures = :short)
@@ -53,11 +53,7 @@ end
     format_stacktrace([io::IO], bt; kwargs...)
 
 Print (or return as `String` when `io` is omitted) a compact, filtered stacktrace.
-
-# Keyword Arguments
-- `max_frames = 8`: maximum frames to show (`nothing` for unlimited).
-- `signatures = :short`: `:none`, `:short`, or `:full`.
-- `root`, `drop_modules`, `keep_modules`: forwarded to `filter_stacktrace`.
+See [`format_error`](@ref) for keyword options.
 """
 function format_stacktrace(@nospecialize(io::IO), @nospecialize(bt); kwargs...)
     opts, root = _options(kwargs, "format_stacktrace")
@@ -87,11 +83,18 @@ end
 """
     format_error([io::IO], ex, bt=nothing; kwargs...)
     format_error([io::IO], exstack::Base.ExceptionStack; kwargs...)
-    format_error([io::IO], ce::CompactError; kwargs...)
 
 Print (or return as `String` when `io` is omitted) a compact exception message followed by
-a filtered stacktrace. Embedded stacktraces inside `showerror` output (such as
-`TaskFailedException` or `CompositeException`) are compacted with the same filtering options.
+a filtered stacktrace. Embedded stacktraces in `showerror` output (such as `TaskFailedException` or
+`CompositeException`) are compacted with the same options.
+
+# Keyword Arguments
+- `max_frames = 8`: maximum frames to show (`nothing` for unlimited); capping prioritizes
+  the throw site, project/interactive files, depot `dev/` packages, and dependency boundary frames.
+- `signatures = :short`: `:none`, `:short` (strip type parameters), or `:full`.
+- `root = pwd()`: project root for path shortening; files under `root` are kept unless excluded by `drop_modules`.
+- `drop_modules = DEFAULT_DROP_MODULES`: modules (`Symbol` or `Module`) to exclude.
+- `keep_modules = ()`: if non-empty, restrict callers to project/interactive files and the listed modules (overrides `drop_modules`).
 """
 function format_error(@nospecialize(io::IO), @nospecialize(ex), @nospecialize(bt) = nothing; kwargs...)
     opts, root = _options(kwargs, "format_error")
@@ -123,57 +126,11 @@ function format_error(exstack::Base.ExceptionStack; kwargs...)
 end
 
 """
-    CompactError(exception, backtrace; kwargs...)
+    compact_err([io::IO=stderr], [exstack::Base.ExceptionStack]; kwargs...)
 
-Wrapper holding a caught exception and backtrace whose `text/plain` `Base.show` prints via
-`format_error`. Returned by `try_compact` and `@compact` so callers can inspect `.exception`
-and `.backtrace` without flooding terminal or agent output.
-"""
-struct CompactError
-    exception
-    backtrace
-    options::NamedTuple
-    exstack::Union{Base.ExceptionStack, Nothing}
-    function CompactError(
-        @nospecialize(ex),
-        @nospecialize(bt),
-        @nospecialize(options::NamedTuple),
-        exstack::Union{Base.ExceptionStack, Nothing},
-    )
-        return new(ex, bt, options, exstack)
-    end
-end
-
-function CompactError(@nospecialize(ex), @nospecialize(bt); kwargs...)
-    opts = _overrides(NamedTuple(kwargs), "CompactError")
-    return CompactError(ex, bt, opts, nothing)
-end
-
-function format_error(@nospecialize(io::IO), ce::CompactError; kwargs...)
-    if ce.exstack !== nothing && length(ce.exstack) > 1
-        return format_error(io, ce.exstack; ce.options..., kwargs...)
-    end
-    return format_error(io, ce.exception, ce.backtrace; ce.options..., kwargs...)
-end
-
-format_error(ce::CompactError; kwargs...) = sprint(io -> format_error(io, ce; kwargs...))
-
-function Base.show(@nospecialize(io::IO), ce::CompactError)
-    print(io, "CompactError(")
-    show(IOContext(io, :compact => true, :limit => true), ce.exception)
-    print(io, ")")
-end
-
-function Base.show(@nospecialize(io::IO), ::MIME"text/plain", ce::CompactError)
-    print(io, chomp(format_error(ce)))
-end
-
-"""
-    compact_err([io::IO=stderr], [exstack_or_ce]; kwargs...)
-
-Print a compact error from `exstack_or_ce` (a `Base.ExceptionStack` or `CompactError`;
-default: `Base.current_exceptions()`, falling back to REPL `Main.err`). Prints the full
-`caused by:` chain.
+Print the exception chain. With no stack argument, use
+`current_exceptions()` inside a `catch` block or the Julia REPL’s last `err`.
+See [`format_error`](@ref) for formatting options.
 """
 function compact_err(@nospecialize(io::IO), exstack::Base.ExceptionStack; kwargs...)
     opts, root = _options(kwargs, "compact_err")
@@ -181,12 +138,7 @@ function compact_err(@nospecialize(io::IO), exstack::Base.ExceptionStack; kwargs
     return _write_exstack(io, exstack, root, opts)
 end
 
-function compact_err(@nospecialize(io::IO), ce::CompactError; kwargs...)
-    return format_error(io, ce; kwargs...)
-end
-
 compact_err(exstack::Base.ExceptionStack; kwargs...) = compact_err(stderr, exstack; kwargs...)
-compact_err(ce::CompactError; kwargs...) = compact_err(stderr, ce; kwargs...)
 
 function compact_err(@nospecialize(io::IO) = stderr; kwargs...)
     exstack = Base.current_exceptions()
@@ -197,67 +149,4 @@ function compact_err(@nospecialize(io::IO) = stderr; kwargs...)
         end
     end
     return compact_err(io, exstack; kwargs...)
-end
-
-function _capture_compact_error(@nospecialize(e), @nospecialize(opts::NamedTuple))
-    exstack = Base.current_exceptions()
-    bt = isempty(exstack) ? nothing : exstack[end].backtrace
-    chain = length(exstack) > 1 ? exstack : nothing
-    return CompactError(e, bt, opts, chain)
-end
-
-"""
-    try_compact(f; kwargs...)
-
-Execute `f()`. On exception, return a `CompactError` instead of propagating an unfiltered trace.
-"""
-function try_compact(@nospecialize(f); kwargs...)
-    opts = _overrides(NamedTuple(kwargs), "try_compact")
-    try
-        return f()
-    catch e
-        e isa InterruptException && rethrow()
-        return _capture_compact_error(e, opts)
-    end
-end
-
-"""
-    @compact [kw=val ...] expr
-
-Evaluate `expr`; if it throws, return a `CompactError` (like `try_compact(() -> expr; ...)`
-without wrapping in a closure). Displays compactly in REPL / `repld` while keeping
-`.exception` and `.backtrace` inspectable.
-"""
-macro compact(args...)
-    isempty(args) && throw(ArgumentError("@compact requires an expression"))
-    expr = args[end]
-    kws = Expr[]
-    for a in args[1:(end - 1)]
-        if !(a isa Expr && a.head === :(=) && length(a.args) == 2 && a.args[1] isa Symbol)
-            throw(ArgumentError("@compact options must be `key=value` pairs, got $(repr(a))"))
-        end
-        k = a.args[1]
-        k in _OPTION_KEYS || throw(ArgumentError("unknown option :$k for @compact"))
-        push!(kws, Expr(:(=), k, esc(a.args[2])))
-    end
-    if isempty(kws)
-        return quote
-            try
-                $(esc(expr))
-            catch err
-                err isa Base.InterruptException && Base.rethrow()
-                $_capture_compact_error(err, $(NamedTuple()))
-            end
-        end
-    end
-    return quote
-        let opts = $_overrides($(Expr(:tuple, kws...)), "@compact")
-            try
-                $(esc(expr))
-            catch err
-                err isa Base.InterruptException && Base.rethrow()
-                $_capture_compact_error(err, opts)
-            end
-        end
-    end
 end

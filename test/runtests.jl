@@ -185,43 +185,41 @@ end
         @test isempty(filter_stacktrace(Base.ExceptionStack(Any[(exception = ErrorException("x"), backtrace = nothing)])))
     end
 
-    @testset "format_signature, format_error & CompactError" begin
+    @testset "format_signature & format_error" begin
         empty_stack = Base.current_exceptions()
+        @test_throws ArgumentError format_error(empty_stack; max_frames = -1)
         @test_throws ArgumentError format_error(empty_stack; root = 42)
         @test_throws ArgumentError format_error(empty_stack; bogus = true)
         @test_throws ArgumentError compact_err(devnull, empty_stack; max_frames = true)
 
-        ce = try_compact(() -> _param_throw(_BigParam{Int, Float64, String}(42)); root = dirname(@__DIR__))
-        @test ce isa CompactError && ce.exception isa DomainError
-
-        # 2-arg show is concise single-line; 3-arg text/plain matches chomp(format_error(ce)).
-        s_2arg = sprint(show, ce)
-        @test startswith(s_2arg, "CompactError(") && !occursin('\n', s_2arg)
-        s_plain = sprint(show, MIME"text/plain"(), ce)
-        @test !endswith(s_plain, '\n') && chomp(format_error(ce)) == s_plain
-
-        s_short = format_error(ce.exception, ce.backtrace; root = dirname(@__DIR__), signatures = :short)
+        ex, bt = try
+            _param_throw(_BigParam{Int, Float64, String}(42))
+        catch e
+            e, catch_backtrace()
+        end
+        s_short = format_error(ex, bt; root = dirname(@__DIR__))
+        @test sprint(io -> format_error(io, ex, bt; root = dirname(@__DIR__))) == s_short
         @test occursin("DomainError", s_short)
         @test occursin("_param_throw(v::_BigParam)", s_short)
         @test !occursin("Float64, String", s_short)
 
         # Keyword function and callable struct (functor) demangling in :short mode.
-        ce_kw = try_compact(() -> _kw_throw(3; scale = 2.0); root = dirname(@__DIR__))
-        s_kw = format_stacktrace(ce_kw.backtrace; root = dirname(@__DIR__), signatures = :short)
+        bt_kw = try _kw_throw(3; scale = 2.0) catch; catch_backtrace() end
+        s_kw = format_stacktrace(bt_kw; root = dirname(@__DIR__), signatures = :short)
         @test occursin("_kw_throw(x::Int64; scale::Float64)", s_kw)
         @test !occursin("#_kw_throw#", s_kw)
 
-        ce_fn = try_compact(() -> _MyFunctor{Int, String}(1)(2.5); root = dirname(@__DIR__))
-        s_fn = format_stacktrace(ce_fn.backtrace; root = dirname(@__DIR__), signatures = :short)
+        bt_fn = try _MyFunctor{Int, String}(1)(2.5) catch; catch_backtrace() end
+        s_fn = format_stacktrace(bt_fn; root = dirname(@__DIR__), signatures = :short)
         @test occursin("(::_MyFunctor)(y::Float64)", s_fn)
         @test !occursin("Int64, String", s_fn)
 
-        s_full = format_stacktrace(ce.backtrace; root = dirname(@__DIR__), signatures = :full)
+        s_full = format_stacktrace(bt; root = dirname(@__DIR__), signatures = :full)
         @test occursin("_param_throw", s_full)
         @test occursin("Float64, String", s_full)
         @test !occursin("MethodInstance for ", s_full)
 
-        s_none = format_stacktrace(ce.backtrace; root = dirname(@__DIR__), signatures = :none)
+        s_none = format_stacktrace(bt; root = dirname(@__DIR__), signatures = :none)
         @test occursin("[1] _param_throw @", s_none)
 
         # TaskFailedException embedded stacktrace filtering.
@@ -251,47 +249,22 @@ end
         @test occursin("_recurse_throw", cex_out)
         @test occursin("1 more exception", cex_out)
 
-        # Double-compaction idempotence: compact_text(format_error(...)) preserves output.
-        once = format_error(ce.exception, ce.backtrace; root = dirname(@__DIR__))
-        twice = compact_text(once; root = dirname(@__DIR__))
-        @test twice == once
+        @test compact_text(s_short; root = dirname(@__DIR__)) == s_short
     end
 
-    @testset "@compact & compact_err" begin
-        @test (@compact 1 + 2) == 3
-
-        ce = @compact max_frames=Int32(3) error("compact fail")
-        @test ce isa CompactError && ce.exception isa ErrorException && ce.options.max_frames == 3
-
-        # try_compact / CompactStackTraces frames (including module-less macro expansion in src/format.jl)
-        # are dropped even when root is CompactStackTraces.jl itself.
-        res_tc = try_compact(() -> _recurse_throw(2); root = dirname(@__DIR__))
-        tc_plain = sprint(show, MIME"text/plain"(), res_tc)
-        @test occursin("_recurse_throw", tc_plain)
-        @test !occursin("try_compact", tc_plain) && !occursin("src/format.jl", tc_plain)
-
-        # InterruptException is rethrown by both try_compact and @compact.
-        @test_throws InterruptException try_compact(() -> throw(InterruptException()))
-        @test_throws InterruptException (@compact throw(InterruptException()))
-
-        ce_chain = @compact root=dirname(@__DIR__) begin
+    @testset "compact_err" begin
+        stack = try
             try
                 error("inner boom")
             catch
                 error("outer boom")
             end
+        catch
+            current_exceptions()
         end
-        chain = sprint(compact_err, ce_chain)
-        @test occursin(r"outer boom.*caused by:.*inner boom"s, chain)
-
-        # format_error(ce; ...) unwraps CompactError and overrides options while preserving existing ones.
-        ce_override = format_error(res_tc; max_frames = 1, signatures = :none)
-        @test !occursin("CompactError(", ce_override) && occursin("[1] _recurse_throw @", ce_override) && occursin("hidden)", ce_override)
-
-        # Eager option validation
-        @test_throws ArgumentError macroexpand(@__MODULE__, :(@compact bad_arg error("x")))
-        @test_throws ArgumentError macroexpand(@__MODULE__, :(@compact bogus_opt=1 1 + 1))
-        @test_throws ArgumentError (@compact signatures=:bogus 1 + 1)
+        chain = format_error(stack)
+        @test occursin(r"^outer boom.*caused by:.*inner boom"s, chain)
+        @test sprint(compact_err, stack) == chain
 
         buf = IOBuffer()
         try
@@ -347,11 +320,6 @@ end
         @test !occursin("NoisyMod", filtered_sl)
         @test occursin("[2] caller(::Int64) @ MyPkg src/b.jl:12", filtered_sl)
         @test occursin("1 frame hidden", filtered_sl)
-
-        drops = Iterators.Stateful([:NoisyMod])
-        captured = CompactError(ErrorException(single_line), nothing; root = proj_root, drop_modules = drops)
-        @test !occursin("NoisyMod", format_error(captured))
-        @test sprint(io -> format_error(io, captured)) == format_error(captured)
 
         # keep_modules works identically in compact_text.
         kept_mod = compact_text(

@@ -240,11 +240,6 @@ function _is_depot_dev_path(expanded, cfg)
     return occursin(r"(?:^|/)\.julia/dev/", expanded)
 end
 
-const _SELF_SRC_DIR = let d = normpath(joinpath(@__DIR__))
-    _norm_dir(d)
-end
-const _SELF_SRC_DIR_REAL = isdir(_SELF_SRC_DIR) ? _norm_dir(realpath(_SELF_SRC_DIR)) : ""
-
 function _infer_root_mod_from_path(loc::AbstractString, raw_file::AbstractString, cfg::_PathConfig)
     startswith(loc, "base/") && return :Base
     startswith(loc, "Compiler/") && return :Compiler
@@ -256,16 +251,10 @@ function _infer_root_mod_from_path(loc::AbstractString, raw_file::AbstractString
 
     raw = replace(String(raw_file), '\\' => '/')
     if !isempty(raw)
-        if startswith(raw, _SELF_SRC_DIR * "/") || (!isempty(_SELF_SRC_DIR_REAL) && startswith(raw, _SELF_SRC_DIR_REAL * "/"))
-            return :CompactStackTraces
-        end
         m = match(r"(?:^|/)([^/]+)\.jl/src/", raw)
         m !== nothing && return Symbol(m.captures[1])
         if !isempty(cfg.root) && !startswith(raw, "/") && !startswith(raw, "~/")
             joined = string(cfg.root, "/", raw)
-            if startswith(joined, _SELF_SRC_DIR * "/") || (!isempty(_SELF_SRC_DIR_REAL) && startswith(joined, _SELF_SRC_DIR_REAL * "/"))
-                return :CompactStackTraces
-            end
             m = match(r"(?:^|/)([^/]+)\.jl/src/", joined)
             m !== nothing && return Symbol(m.captures[1])
         end

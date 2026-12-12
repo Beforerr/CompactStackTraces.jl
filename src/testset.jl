@@ -3,7 +3,7 @@
 
 Drop-in `Test.AbstractTestSet` that wraps `Test.DefaultTestSet` and prints compact, filtered failure/error blocks.
 
-Nested compact testsets inherit [`compact_text`](@ref) options and `failfast` unless overridden.
+Nested compact testsets inherit [`format_error`](@ref) options and `failfast` unless overridden.
 Other keywords are passed through to `Test.DefaultTestSet`.
 """
 struct CompactTestSet <: Test.AbstractTestSet
