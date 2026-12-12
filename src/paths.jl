@@ -131,17 +131,17 @@ function _compact_path(path::AbstractString, cfg::_PathConfig)
 end
 
 """
-    compact_path(path; root=pwd(), home=homedir()) -> String
+    compact_path(path; root=pwd()) :: String
 
 Shorten a file path:
 - paths under `root` become repo-relative (`src/foo.jl`)
 - depot package paths (`~/.julia/packages/<Pkg>/<slug>/...` or custom depots) become `<Pkg>/...`
 - `.../share/julia/stdlib/vX.Y/...` becomes `stdlib/...`
 - `.../share/julia/base/...` becomes `base/...`
-- other paths under `home` become `~/...`
+- other paths under `homedir()` become `~/...`
 """
-function compact_path(path::AbstractString; root = pwd(), home = homedir())
-    return _compact_path(path, _norm_path_config(root, home))
+function compact_path(path::AbstractString; root = pwd())
+    return _compact_path(path, _norm_path_config(root, homedir()))
 end
 
 compact_path(path::Symbol; kwargs...) = compact_path(string(path); kwargs...)
@@ -197,12 +197,12 @@ function _compact_paths_in_text(str::AbstractString, cfg::_PathConfig)
 end
 
 """
-    compact_paths_in_text(str; root=pwd(), home=homedir()) -> String
+    compact_paths_in_text(str; root=pwd()) :: String
 
 Contract Julia package, stdlib, base, and project paths embedded inside rendered error text.
 """
-function compact_paths_in_text(str::AbstractString; root = pwd(), home = homedir())
-    return _compact_paths_in_text(str, _norm_path_config(root, home))
+function compact_paths_in_text(str; root = pwd())
+    return _compact_paths_in_text(str, _norm_path_config(root, homedir()))
 end
 
 function _is_under_root(file::Union{Symbol, AbstractString}, cfg::_PathConfig)

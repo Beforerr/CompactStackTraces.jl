@@ -27,39 +27,37 @@ end
 @testset "CompactStackTraces" begin
     @testset "compact_path & compact_paths_in_text" begin
         root = "/Users/dev/MyPkg.jl"
-        home = "/Users/dev"
+        home = homedir()
 
-        @test compact_path("/Users/dev/MyPkg.jl/src/core.jl"; root, home) == "src/core.jl"
-        @test compact_path("~/MyPkg.jl/test/runtests.jl"; root, home) == "test/runtests.jl"
-        @test compact_path("~/.julia/packages/TestItemRunner/uGBn3/src/TestItemRunner.jl"; root, home) ==
+        @test compact_path("~/MyPkg.jl/test/runtests.jl"; root = joinpath(home, "MyPkg.jl")) == "test/runtests.jl"
+        @test compact_path("~/.julia/packages/TestItemRunner/uGBn3/src/TestItemRunner.jl"; root) ==
             "TestItemRunner/src/TestItemRunner.jl"
         @test compact_path(
             "/Users/dev/.julia/juliaup/julia-1.14/share/julia/stdlib/v1.14/Test/src/Test.jl";
             root,
-            home,
         ) == "stdlib/Test/src/Test.jl"
-        @test compact_path("/opt/julia/share/julia/base/loading.jl"; root, home) == "base/loading.jl"
-        @test compact_path("../usr/share/julia/JuliaLowering/src/eval.jl"; root, home) == "JuliaLowering/src/eval.jl"
-        @test compact_path("/Users/dev/other/script.jl"; root, home) == "~/other/script.jl"
-        @test compact_path(Symbol("broadcast.jl"); root, home) == "broadcast.jl"
+        @test compact_path("/opt/julia/share/julia/base/loading.jl"; root) == "base/loading.jl"
+        @test compact_path("../usr/share/julia/JuliaLowering/src/eval.jl"; root) == "JuliaLowering/src/eval.jl"
+        @test compact_path(joinpath(home, "other", "script.jl"); root) == "~/other/script.jl"
+        @test compact_path(Symbol("broadcast.jl"); root) == "broadcast.jl"
 
         # Non-ASCII root and home paths (UTF-8 safe).
         u_home = "/Users/üser/日本語"
         u_root = "/Users/üser/日本語/MyPkg.jl"
-        @test compact_path("/Users/üser/日本語/MyPkg.jl/src/a.jl"; root = u_root, home = u_home) == "src/a.jl"
-        @test compact_path("/Users/üser/日本語/other/b.jl"; root = u_root, home = u_home) == "~/other/b.jl"
-        @test compact_paths_in_text(
-            "at ~/MyPkg.jl/src/a.jl and /Users/üser/日本語/other/b.jl";
-            root = u_root,
-            home = u_home,
+        u_cfg = CompactStackTraces._norm_path_config(u_root, u_home)
+        @test compact_path("/Users/üser/日本語/MyPkg.jl/src/a.jl"; root = u_root) == "src/a.jl"
+        @test CompactStackTraces._compact_path("/Users/üser/日本語/other/b.jl", u_cfg) == "~/other/b.jl"
+        @test CompactStackTraces._compact_paths_in_text(
+            "at ~/MyPkg.jl/src/a.jl and /Users/üser/日本語/other/b.jl",
+            u_cfg,
         ) == "at src/a.jl and ~/other/b.jl"
 
         # Custom depot paths (generic 5-char slug and Base.DEPOT_PATH).
-        @test compact_path("/opt/custom_depot/packages/Foo/uGBn3/src/Foo.jl"; root, home) == "Foo/src/Foo.jl"
+        @test compact_path("/opt/custom_depot/packages/Foo/uGBn3/src/Foo.jl"; root) == "Foo/src/Foo.jl"
         push!(Base.DEPOT_PATH, "/srv/special-depot")
         try
-            @test compact_path("/srv/special-depot/packages/Bar/customslug/src/Bar.jl"; root, home) == "Bar/src/Bar.jl"
-            @test compact_paths_in_text("at (/srv/special-depot/packages/Bar/customslug/src/Bar.jl:7)"; root, home) ==
+            @test compact_path("/srv/special-depot/packages/Bar/customslug/src/Bar.jl"; root) == "Bar/src/Bar.jl"
+            @test compact_paths_in_text("at (/srv/special-depot/packages/Bar/customslug/src/Bar.jl:7)"; root) ==
                 "at (Bar/src/Bar.jl:7)"
         finally
             pop!(Base.DEPOT_PATH)
@@ -67,26 +65,26 @@ end
 
         # Delimiters before paths are preserved in compact_paths_in_text.
         txt = "Error at (/Users/dev/.julia/packages/Foo/abc12/src/Foo.jl:3), file=[/Users/dev/MyPkg.jl/test/a.jl:10]"
-        out = compact_paths_in_text(txt; root, home)
+        out = compact_paths_in_text(txt; root)
         @test out == "Error at (Foo/src/Foo.jl:3), file=[test/a.jl:10]"
 
         # Left-boundary anchoring prevents corrupting substring matches, URLs, and relative project paths.
-        @test compact_paths_in_text("/var/app/foo.jl"; root = "/app", home) == "/var/app/foo.jl"
-        @test compact_paths_in_text("/app/foo.jl"; root = "/app", home) == "foo.jl"
-        @test compact_paths_in_text("/backup/Users/dev/a.jl"; root, home) == "/backup/Users/dev/a.jl"
-        @test compact_paths_in_text("/Users/dev/a.jl"; root, home) == "~/a.jl"
-        @test compact_paths_in_text("https://host/packages/Foo/A1234/src/Foo.jl"; root, home) ==
+        @test compact_paths_in_text("/var/app/foo.jl"; root = "/app") == "/var/app/foo.jl"
+        @test compact_paths_in_text("/app/foo.jl"; root = "/app") == "foo.jl"
+        @test compact_paths_in_text("/backup$home/a.jl"; root) == "/backup$home/a.jl"
+        @test compact_paths_in_text(joinpath(home, "a.jl"); root) == "~/a.jl"
+        @test compact_paths_in_text("https://host/packages/Foo/A1234/src/Foo.jl"; root) ==
             "https://host/packages/Foo/A1234/src/Foo.jl"
-        @test compact_paths_in_text("/project/pkg/packages/Foo/A1234/src/f.jl"; root = "/project", home) ==
+        @test compact_paths_in_text("/project/pkg/packages/Foo/A1234/src/f.jl"; root = "/project") ==
             "pkg/packages/Foo/A1234/src/f.jl"
 
         # Windows backslash paths in text (LoadError, depot, stdlib, home) without touching non-path escapes.
         w_root = "D:\\a\\MyPkg.jl\\MyPkg.jl"
         w_home = "C:\\Users\\runner"
-        @test compact_paths_in_text(
-            "in expression starting at D:\\a\\MyPkg.jl\\MyPkg.jl\\test\\runtests.jl:42 and C:\\Users\\runner\\.julia\\packages\\Foo\\AbC12\\src\\bar.jl:5 and C:\\julia\\share\\julia\\stdlib\\v1.11\\Test\\src\\Test.jl:9 and C:\\Users\\runner\\other\\x.jl:1 (r\"\\d+\")";
-            root = w_root,
-            home = w_home,
+        w_cfg = CompactStackTraces._norm_path_config(w_root, w_home)
+        @test CompactStackTraces._compact_paths_in_text(
+            "in expression starting at D:\\a\\MyPkg.jl\\MyPkg.jl\\test\\runtests.jl:42 and C:\\Users\\runner\\.julia\\packages\\Foo\\AbC12\\src\\bar.jl:5 and C:\\julia\\share\\julia\\stdlib\\v1.11\\Test\\src\\Test.jl:9 and C:\\Users\\runner\\other\\x.jl:1 (r\"\\d+\")",
+            w_cfg,
         ) == "in expression starting at test/runtests.jl:42 and Foo/src/bar.jl:5 and stdlib/Test/src/Test.jl:9 and ~/other/x.jl:1 (r\"\\d+\")"
 
         # Symlink mismatch & relative path under root.
@@ -97,8 +95,8 @@ end
             write(f, "# empty\n")
             link = joinpath(dir, "link_proj")
             symlink(sub, link)
-            @test compact_path(joinpath(link, "src", "mod.jl"); root = sub, home) == "src/mod.jl"
-            @test compact_path(f; root = link, home) == "src/mod.jl"
+            @test compact_path(joinpath(link, "src", "mod.jl"); root = sub) == "src/mod.jl"
+            @test compact_path(f; root = link) == "src/mod.jl"
             cfg = CompactStackTraces._norm_path_config(sub, home)
             @test CompactStackTraces._is_under_root(Symbol("src/mod.jl"), cfg)
             @test !CompactStackTraces._is_under_root(Symbol("broadcast.jl"), cfg)
@@ -113,7 +111,6 @@ end
         end
 
         st = filter_stacktrace(bt; root = dirname(@__DIR__), max_frames = 10)
-        @test !isempty(st)
         # Boundary frame [1] (_recurse_throw line 5) + collapsed recursive frames (line 6 ×5).
         @test st[1].func === :_recurse_throw
         @test count(f -> f.func === :_recurse_throw, st) == 2
