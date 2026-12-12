@@ -304,7 +304,6 @@ end
         @test_throws InterruptException try_compact(() -> throw(InterruptException()))
         @test_throws InterruptException (@compact throw(InterruptException()))
 
-        # Chained exceptions caught by @compact preserve `caused by:` and honor `index`.
         ce_chain = @compact root=dirname(@__DIR__) begin
             try
                 error("inner boom")
@@ -312,13 +311,8 @@ end
                 error("outer boom")
             end
         end
-        idx_buf = IOBuffer()
-        compact_err(idx_buf, ce_chain)
-        idx_full = String(take!(idx_buf))
-        @test occursin("outer boom", idx_full) && occursin("caused by:", idx_full) && occursin("inner boom", idx_full)
-        compact_err(idx_buf, ce_chain; index = 1)
-        idx_top = String(take!(idx_buf))
-        @test occursin("outer boom", idx_top) && !occursin("inner boom", idx_top)
+        chain = sprint(compact_err, ce_chain)
+        @test occursin(r"outer boom.*caused by:.*inner boom"s, chain)
 
         # format_error(ce; ...) unwraps CompactError and overrides options while preserving existing ones.
         ce_override = format_error(res_tc; max_frames = 1, signatures = :none)

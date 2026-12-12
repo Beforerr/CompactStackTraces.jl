@@ -201,36 +201,26 @@ function Base.show(io::IO, ::MIME"text/plain", ce::CompactError)
 end
 
 """
-    compact_err([io::IO=stderr], [exstack_or_ce]; index=nothing, kwargs...)
+    compact_err([io::IO=stderr], [exstack_or_ce]; kwargs...)
 
 Print a compact error from `exstack_or_ce` (a `Base.ExceptionStack` or `CompactError`;
 default: `Base.current_exceptions()`, falling back to REPL `Main.err`). Prints the full
-`caused by:` chain by default; pass `index=1` (most recent) or higher to print a single entry.
+`caused by:` chain.
 """
-function compact_err(io::IO, exstack::Base.ExceptionStack; index = nothing, kwargs...)
+function compact_err(io::IO, exstack::Base.ExceptionStack; kwargs...)
     _validate_options(NamedTuple(kwargs), "compact_err")
     isempty(exstack) && (println(io, "No exception recorded."); return nothing)
-    if isnothing(index)
-        format_error(io, exstack; kwargs...)
-    else
-        pos = clamp(length(exstack) - index + 1, 1, length(exstack))
-        entry = exstack[pos]
-        format_error(io, entry.exception, entry.backtrace; kwargs...)
-    end
-    return nothing
+    return format_error(io, exstack; kwargs...)
 end
 
-function compact_err(io::IO, ce::CompactError; index = nothing, kwargs...)
-    if !isnothing(index) && ce.exstack !== nothing
-        return compact_err(io, ce.exstack; ce.options..., index, kwargs...)
-    end
+function compact_err(io::IO, ce::CompactError; kwargs...)
     return format_error(io, ce; kwargs...)
 end
 
 compact_err(exstack::Base.ExceptionStack; kwargs...) = compact_err(stderr, exstack; kwargs...)
 compact_err(ce::CompactError; kwargs...) = compact_err(stderr, ce; kwargs...)
 
-function compact_err(io::IO = stderr; index = nothing, kwargs...)
+function compact_err(io::IO = stderr; kwargs...)
     exstack = Base.current_exceptions()
     if isempty(exstack) && isdefined(Main, :err)
         maybe = getfield(Main, :err)
@@ -238,7 +228,7 @@ function compact_err(io::IO = stderr; index = nothing, kwargs...)
             exstack = maybe
         end
     end
-    return compact_err(io, exstack; index, kwargs...)
+    return compact_err(io, exstack; kwargs...)
 end
 
 function _capture_compact_error(e, opts::NamedTuple)
