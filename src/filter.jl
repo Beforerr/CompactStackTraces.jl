@@ -13,8 +13,6 @@ const DEFAULT_DROP_MODULES = (
 
 const _OPTION_KEYS = (
     :max_frames,
-    :max_error_lines,
-    :max_width,
     :signatures,
     :root,
     :drop_modules,

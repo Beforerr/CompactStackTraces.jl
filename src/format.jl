@@ -1,9 +1,3 @@
-function _truncate_line(s::AbstractString, max_width)
-    max_width <= 0 && return String(s)
-    length(s) <= max_width && return String(s)
-    return max_width == 1 ? "…" : string(first(s, Int(max_width) - 1), "…")
-end
-
 function _validate_signatures(signatures)
     if signatures !== :none && signatures !== :short && signatures !== :full
         throw(ArgumentError("signatures must be :none, :short, or :full, got $(repr(signatures))"))
@@ -16,10 +10,8 @@ function _validate_options(@nospecialize(opts::NamedTuple), caller::String)
         k in _OPTION_KEYS || throw(ArgumentError("unknown option :$k for $caller"))
     end
     haskey(opts, :signatures) && _validate_signatures(opts.signatures)
-    for k in (:max_frames, :max_error_lines, :max_width)
-        if haskey(opts, k) && (!(opts[k] isa Integer) || opts[k] isa Bool)
-            throw(ArgumentError("$k must be an Integer for $caller, got $(repr(opts[k]))"))
-        end
+    if haskey(opts, :max_frames) && (!(opts.max_frames isa Integer) || opts.max_frames isa Bool)
+        throw(ArgumentError("max_frames must be an Integer for $caller, got $(repr(opts.max_frames))"))
     end
     if haskey(opts, :root) && !(opts.root isa AbstractString)
         throw(ArgumentError("root must be an AbstractString for $caller, got $(repr(opts.root))"))
@@ -59,7 +51,6 @@ Print (or return as `String` when `io` is omitted) a compact, filtered stacktrac
 # Keyword Arguments
 - `max_frames = 8`: maximum frames to show (`< 0` for unlimited).
 - `signatures = :short`: `:none`, `:short`, or `:full`.
-- `max_width = 160`: per-line character cap (`<= 0` for unlimited).
 - `root`, `drop_modules`, `keep_modules`: forwarded to `filter_stacktrace`.
 """
 function format_stacktrace(
@@ -67,7 +58,6 @@ function format_stacktrace(
     bt;
     max_frames = 8,
     signatures = :short,
-    max_width = 160,
     root = pwd(),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
@@ -90,13 +80,12 @@ function format_stacktrace(
         line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
         inlined_str = frame.inlined ? " [inlined]" : ""
         rep_str = cnt > 1 ? string(" (×", cnt, ")") : ""
-        entry = string("  [", idx, "] ", sig, " @ ", mod_str, line_str, inlined_str, rep_str)
-        println(io, _truncate_line(entry, max_width))
+        println(io, "  [", idx, "] ", sig, " @ ", mod_str, line_str, inlined_str, rep_str)
     end
 
     if n_hidden > 0
         noun = n_hidden == 1 ? "frame" : "frames"
-        println(io, _truncate_line(string("  … (", n_hidden, " ", noun, " hidden)"), max_width))
+        println(io, "  … (", n_hidden, " ", noun, " hidden)")
     end
     return nothing
 end
@@ -106,7 +95,7 @@ function format_stacktrace(bt; kwargs...)
 end
 
 """
-    format_error([io::IO], ex, bt=nothing; max_error_lines=15, max_width=160, kwargs...)
+    format_error([io::IO], ex, bt=nothing; kwargs...)
     format_error([io::IO], exstack::Base.ExceptionStack; kwargs...)
     format_error([io::IO], ce::CompactError; kwargs...)
 
@@ -120,22 +109,18 @@ function format_error(
     bt = nothing;
     max_frames = 8,
     signatures = :short,
-    max_error_lines = 15,
-    max_width = 160,
     root = pwd(),
     drop_modules = DEFAULT_DROP_MODULES,
     keep_modules = (),
 )
     _validate_signatures(signatures)
     msg = sprint() do buf
-        ctx = IOContext(buf, :compact => true, :limit => true, :displaysize => (24, max_width > 0 ? max_width : 160))
+        ctx = IOContext(buf, :compact => true, :limit => true, :displaysize => (24, 160))
         showerror(ctx, ex)
     end
     compacted = compact_text(
         msg;
         max_frames,
-        max_error_lines,
-        max_width,
         root,
         drop_modules,
         keep_modules,
@@ -150,7 +135,6 @@ function format_error(
             bt;
             max_frames,
             signatures,
-            max_width,
             root,
             drop_modules,
             keep_modules,

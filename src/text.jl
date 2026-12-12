@@ -94,17 +94,9 @@ function _strip_signature_args(sig::AbstractString)
     return idx === nothing ? s : s[1:prevind(s, idx)]
 end
 
-function _flush_omitted!(out::Vector{String}, err_omitted::Int, max_width)
-    if err_omitted > 0
-        noun = err_omitted == 1 ? "line" : "lines"
-        push!(out, _truncate_line(string("  … (", err_omitted, " error ", noun, " omitted)"), max_width))
-    end
-    return 0
-end
-
 """
-    compact_text(str; max_frames=8, max_error_lines=15, max_width=160, signatures=:short,
-                 root=pwd(), drop_modules=DEFAULT_DROP_MODULES, keep_modules=()) -> String
+    compact_text(str; max_frames=8, signatures=:short, root=pwd(),
+                 drop_modules=DEFAULT_DROP_MODULES, keep_modules=()) -> String
 
 Compact rendered Julia error and stacktrace text (for example `Test.Error` strings
 or captured subprocess output) using the same path contraction, module filtering, and frame
@@ -113,8 +105,6 @@ capping rules as `format_error`.
 function compact_text(
     str::AbstractString;
     max_frames = 8,
-    max_error_lines = 15,
-    max_width = 160,
     signatures = :short,
     root = pwd(),
     drop_modules = DEFAULT_DROP_MODULES,
@@ -130,14 +120,11 @@ function compact_text(
 
     i = 1
     n = length(lines)
-    err_lines = 0
-    err_omitted = 0
 
     while i <= n
         line = lines[i]
         sh = match(_STACKTRACE_HEADER_RE, line)
         if sh !== nothing
-            err_omitted = _flush_omitted!(out, err_omitted, max_width)
             indent = String(sh.captures[1])
             push!(out, line)
             i += 1
@@ -291,30 +278,18 @@ function compact_text(
                 inlined_str = fr.inlined ? " [inlined]" : ""
                 rep_str = fr.count > 1 ? string(" (×", fr.count, ")") : ""
                 entry = string(indent, "  [", idx, "] ", sig, loc_part, inlined_str, rep_str)
-                push!(out, _truncate_line(entry, max_width))
+                push!(out, entry)
             end
             if hidden > 0
                 noun = hidden == 1 ? "frame" : "frames"
-                push!(out, _truncate_line(string(indent, "  … (", hidden, " ", noun, " hidden)"), max_width))
+                push!(out, string(indent, "  … (", hidden, " ", noun, " hidden)"))
             end
-            err_lines = 0
             continue
         end
 
-        if i == n && isempty(line)
-            err_omitted = _flush_omitted!(out, err_omitted, max_width)
-            push!(out, "")
-        else
-            err_lines += 1
-            if max_error_lines <= 0 || err_lines <= max_error_lines
-                push!(out, _truncate_line(_compact_paths_in_text(line, cfg), max_width))
-            else
-                err_omitted += 1
-            end
-        end
+        push!(out, i == n && isempty(line) ? "" : _compact_paths_in_text(line, cfg))
         i += 1
     end
 
-    _flush_omitted!(out, err_omitted, max_width)
     return join(out, '\n')
 end

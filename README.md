@@ -40,7 +40,7 @@ try
 catch e
     bt = catch_backtrace()
     frames = filter_stacktrace(bt; max_frames = 8)
-    format_error(stderr, e, bt; signatures = :short, max_error_lines = 15, max_width = 160)
+    format_error(stderr, e, bt; signatures = :short)
 end
 
 # Compact test output (works with @testset and TestItemRunner.run_tests(path; testset = CompactTestSet))
@@ -57,7 +57,7 @@ compact_text(sprint(show, MIME"text/plain"(), res); max_frames = 6)
 
 | Package | Mechanism | Scope | Tradeoffs |
 | :--- | :--- | :--- | :--- |
-| **CompactStackTraces.jl** | Opt-in functions, `@compact`, `CompactTestSet` | Frame filtering, path contraction, short signatures, line/width caps, text compaction | Does not alter uncaught exceptions unless caller/runner opts in |
+| **CompactStackTraces.jl** | Opt-in functions, `@compact`, `CompactTestSet` | Frame filtering, path contraction, short signatures, text compaction | Does not alter uncaught exceptions unless caller/runner opts in |
 | **AbbreviatedStackTraces.jl** | Overrides REPL / `Base` display | Automatic concise REPL stacktraces | Experimental, unregistered; brittle across Julia minor releases and IDE runners |
 | **TruncatedStacktraces.jl** | Type-printing overrides via Preferences | Shortens large parametric types | Mostly superseded by Julia 1.10+ native limits; no frame or path filtering |
 | **Julia `Base` (1.10+)** | Built-in `show_backtrace` | Full diagnostics | Keeps `Base`/stdlib/harness frames and full depot paths; no public filter hook |

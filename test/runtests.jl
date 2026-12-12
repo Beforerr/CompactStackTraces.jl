@@ -225,14 +225,6 @@ end
         @test_throws ArgumentError format_stacktrace(ce.backtrace; signatures = :bogus)
         @test_throws ArgumentError format_error(ce.exception, ce.backtrace; signatures = :bogus)
 
-        # Line-count and width capping (UTF-8 safe, including omission summary lines).
-        long_ex = ErrorException(join(["line $i " * "α"^50 for i in 1:25], '\n'))
-        capped = format_error(long_ex; max_error_lines = 4, max_width = 30)
-        @test occursin("error lines omitted)", capped)
-        @test all(l -> length(l) <= 30, split(chomp(capped), '\n'))
-        tiny_cap = format_error(ErrorException("x\ny\nz"); max_error_lines = 1, max_width = 3)
-        @test all(l -> length(l) <= 3, split(chomp(tiny_cap), '\n'))
-
         # TaskFailedException embedded stacktrace filtering.
         t = @async _recurse_throw(4)
         tex = try
@@ -285,7 +277,7 @@ end
         @test (@compact 1 + 2) == 3
 
         # @compact returns a CompactError with forwarded options (no silent nothing return).
-        ce = @compact max_frames=Int32(3) max_width=Int32(120) error("compact fail")
+        ce = @compact max_frames=Int32(3) error("compact fail")
         @test ce isa CompactError
         @test ce.exception isa ErrorException
         @test ce.options.max_frames == 3
@@ -428,13 +420,6 @@ end
         utf8_out = compact_text(utf8_trace)
         @test occursin("α @ Main Σ [inlined] (×2)", utf8_out)
 
-        # Multi-paragraph error respects max_error_lines (blank lines don't reset counter).
-        multi_para = "para 1 line 1\npara 1 line 2\n\npara 2 line 1\npara 2 line 2\n\npara 3 line 1"
-        mp_out = compact_text(multi_para; max_error_lines = 3)
-        @test occursin("para 1 line 1", mp_out)
-        @test !occursin("para 2 line 1", mp_out)
-        @test occursin("4 error lines omitted)", mp_out)
-
         # ANSI-colored stacktraces, CRLF endings, where-clause stripping, signatures (:none/:short/:full), and legacy repeats.
         bt_color = try
             _recurse_throw(2)
@@ -487,7 +472,7 @@ end
         # Passing testset (including nested) and option inheritance.
         inherited_opts = Ref{NamedTuple}()
         overridden_opts = Ref{NamedTuple}()
-        ts = @testset CompactTestSet max_frames=3 max_width=80 "outer" begin
+        ts = @testset CompactTestSet max_frames=3 signatures=:none "outer" begin
             @test 1 + 1 == 2
             @testset "child_inherit" begin
                 inherited_opts[] = Test.get_testset().options
@@ -500,9 +485,9 @@ end
         end
         @test ts isa Test.DefaultTestSet
         @test inherited_opts[].max_frames == 3
-        @test inherited_opts[].max_width == 80
+        @test inherited_opts[].signatures === :none
         @test overridden_opts[].max_frames == 5
-        @test overridden_opts[].max_width == 80
+        @test overridden_opts[].signatures === :none
     end
 end
 
