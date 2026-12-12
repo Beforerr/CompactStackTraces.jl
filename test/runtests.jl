@@ -20,6 +20,8 @@ function _kw_throw(x::Int; scale::Float64 = 1.0)
     throw(ArgumentError("kw bad: $(x * scale)"))
 end
 
+_def_throw(x::Int, y::Int = 1, z::Int = 2) = throw(ArgumentError("def bad: $(x + y + z)"))
+
 struct _MyFunctor{A, B}
     bias::A
 end
@@ -115,15 +117,18 @@ end
         end
 
         st = filter_stacktrace(bt; root = dirname(@__DIR__), max_frames = 10)
-        # Boundary frame [1] (_recurse_throw line 5) + collapsed recursive frames (line 6 ×5).
         @test st[1].func === :_recurse_throw
+        # Boundary frame (throw line) + recursive frames (call line) collapsed into one.
         @test count(f -> f.func === :_recurse_throw, st) == 2
+        # The runtime's real driver frames are cut
+        if VERSION >= v"1.14.0-"
+            @test !any(f -> f.func === :_start, filter_stacktrace(bt; drop_modules = (), max_frames = nothing))
+        end
 
         rendered = format_stacktrace(bt; root = dirname(@__DIR__), max_frames = 5)
         @test occursin("_recurse_throw(n::Int64)", rendered)
         @test occursin("(×5)", rendered)
         @test occursin("test/runtests.jl", rendered)
-        @test occursin("hidden)", rendered)
 
         # Boundary frame in Base is preserved even though Base is in drop_modules; keep_modules keeps more.
         bt_base = try
@@ -183,6 +188,17 @@ end
         @test names(5) == [:dep_throw, :dev_call, :proj_call, :repl_top, :nb_top]
         @test names(6) == [:dep_throw, :dep_entry, :dev_call, :proj_call, :repl_top, :nb_top]
         @test names(nothing; keep_modules = :DepPkg) == [:dep_throw, :dep_mid, :dep_entry, :proj_call, :repl_top, :nb_top]
+
+        # cut frames at and below the REPL eval entry
+        st_repl = [
+            sf(:error, Symbol("error.jl"), 56),
+            sf(Symbol("top-level scope"), Symbol("REPL[1]"), 2),
+            sf(:eval, Symbol("boot.jl"), 489),
+            sf(:__repl_entry_client_eval, Symbol("client.jl"), 179),
+            sf(:eval_user_input, Symbol("/opt/julia/share/julia/stdlib/v1.14/REPL/src/REPL.jl"), 150),
+        ]
+        @test [f.func for f in filter_stacktrace(st_repl; drop_modules = ())] == [:error, Symbol("top-level scope")]
+
         @test isempty(filter_stacktrace(Base.ExceptionStack(Any[(exception = ErrorException("x"), backtrace = nothing)])))
     end
 
@@ -209,6 +225,9 @@ end
         s_kw = format_stacktrace(bt_kw; root = dirname(@__DIR__), signatures = :short)
         @test occursin("_kw_throw(x::Int64; scale::Float64)", s_kw)
         @test !occursin("#_kw_throw#", s_kw)
+        @test count("_kw_throw", s_kw) == 1  # kwcall sorter frame dropped
+        bt_def = try _def_throw(1) catch; catch_backtrace() end
+        @test !occursin("(×2)", format_stacktrace(bt_def; root = dirname(@__DIR__)))
 
         bt_fn = try _MyFunctor{Int, String}(1)(2.5) catch; catch_backtrace() end
         s_fn = format_stacktrace(bt_fn; root = dirname(@__DIR__), signatures = :short)

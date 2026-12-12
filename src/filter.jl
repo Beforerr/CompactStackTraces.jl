@@ -171,21 +171,23 @@ function _cap_kept_frames!(kept, priority, max_frames, count_fn)
 end
 
 function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, opts::_Options)
+    # Normalize frames as Julia's own `Stacktrace:` display does
+    frames = Vector{Tuple{StackTraces.StackFrame, Int}}(Base.process_backtrace(Base.scrub_repl_backtrace(st)))
     kept = Tuple{StackTraces.StackFrame, Int}[]
     kept_prio = _FramePriority[]
     n_hidden = 0
 
-    for (idx, frame) in enumerate(st)
+    for (idx, (frame, cnt)) in enumerate(frames)
         file = string(frame.file)
         priority = _frame_priority(file, cfg)
         if idx > 1 && !_should_keep_frame(file, Base.parentmodule(frame), priority == _Project, cfg, opts)
-            n_hidden += 1
+            n_hidden += cnt
             continue
         end
         if !isempty(kept) && _same_frame(kept[end][1], frame)
-            kept[end] = (kept[end][1], kept[end][2] + 1)
+            kept[end] = (kept[end][1], kept[end][2] + cnt)
         else
-            push!(kept, (frame, 1))
+            push!(kept, (frame, cnt))
             push!(kept_prio, priority)
         end
     end
