@@ -55,7 +55,7 @@ end
 Print (or return as `String` when `io` is omitted) a compact, filtered stacktrace.
 
 # Keyword Arguments
-- `max_frames = 8`: maximum frames to show (`< 0` for unlimited).
+- `max_frames = 8`: maximum frames to show (`nothing` for unlimited).
 - `signatures = :short`: `:none`, `:short`, or `:full`.
 - `root`, `drop_modules`, `keep_modules`: forwarded to `filter_stacktrace`.
 """

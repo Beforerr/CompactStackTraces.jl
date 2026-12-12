@@ -132,7 +132,7 @@ end
         end
         st_base = filter_stacktrace(bt_base; root = dirname(@__DIR__))
         @test occursin("Base", format_stacktrace(bt_base; root = dirname(@__DIR__)))
-        @test length(filter_stacktrace(bt_base; root = dirname(@__DIR__), keep_modules = (Base,), max_frames = -1)) > length(st_base)
+        @test length(filter_stacktrace(bt_base; root = dirname(@__DIR__), keep_modules = (Base,), max_frames = nothing)) > length(st_base)
 
         # Module-less frames from stdlib, Compiler, depot/dev'd dropped packages are filtered by path.
         synth = [
@@ -150,10 +150,10 @@ end
         catch
             catch_backtrace()
         end
-        @test occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (), max_frames = -1))
-        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = Base.Broadcast, max_frames = -1))
-        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = :Broadcast, max_frames = -1))
-        @test !occursin("Base", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base, Core, Test), max_frames = -1))
+        @test occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (), max_frames = nothing))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = Base.Broadcast, max_frames = nothing))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = :Broadcast, max_frames = nothing))
+        @test !occursin("Base", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base, Core, Test), max_frames = nothing))
 
         # ExceptionStack input (non-empty, empty, and nothing backtrace).
         exst = try
@@ -181,7 +181,7 @@ end
         @test names(4) == [:dep_throw, :proj_call, :repl_top, :nb_top]
         @test names(5) == [:dep_throw, :dev_call, :proj_call, :repl_top, :nb_top]
         @test names(6) == [:dep_throw, :dep_entry, :dev_call, :proj_call, :repl_top, :nb_top]
-        @test names(-1; keep_modules = :DepPkg) == [:dep_throw, :dep_mid, :dep_entry, :proj_call, :repl_top, :nb_top]
+        @test names(nothing; keep_modules = :DepPkg) == [:dep_throw, :dep_mid, :dep_entry, :proj_call, :repl_top, :nb_top]
         @test isempty(filter_stacktrace(Base.ExceptionStack(Any[(exception = ErrorException("x"), backtrace = nothing)])))
     end
 

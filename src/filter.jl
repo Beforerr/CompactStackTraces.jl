@@ -42,7 +42,7 @@ function _validate_signatures(signatures)
 end
 
 struct _Options
-    max_frames::Int
+    max_frames::Union{Int, Nothing}
     signatures::Symbol
     drop_modules::Vector{Symbol}
     keep_modules::Vector{Symbol}
@@ -57,8 +57,9 @@ function _overrides(@nospecialize(opts::NamedTuple), caller)
         k in _OPTION_KEYS || throw(ArgumentError("unknown option :$k for $caller"))
     end
     haskey(opts, :signatures) && _validate_signatures(opts.signatures)
-    if haskey(opts, :max_frames) && (!(opts.max_frames isa Integer) || opts.max_frames isa Bool)
-        throw(ArgumentError("max_frames must be an Integer for $caller, got $(repr(opts.max_frames))"))
+    cap = get(opts, :max_frames, nothing)
+    if !isnothing(cap) && (!(cap isa Integer) || cap isa Bool || cap < 0)
+        throw(ArgumentError("max_frames must be a non-negative Integer or nothing for $caller, got $(repr(cap))"))
     end
     if haskey(opts, :root) && !(opts.root isa AbstractString)
         throw(ArgumentError("root must be an AbstractString for $caller, got $(repr(opts.root))"))
@@ -144,7 +145,7 @@ end
 # Select by tier, then compact in call order.
 function _cap_kept_frames!(kept, priority, max_frames, count_fn)
     n = length(kept)
-    (max_frames < 0 || n <= max_frames) && return 0
+    (isnothing(max_frames) || n <= max_frames) && return 0
     if max_frames == 0
         hidden = sum(count_fn, kept; init = 0)
         empty!(kept)
@@ -205,7 +206,7 @@ Filter a raw `backtrace()`, `StackTrace`, or `Base.ExceptionStack` to the frames
 relevant to user code, dropping C frames and collapsing consecutive identical frames.
 
 # Keyword Arguments
-- `max_frames = 8`: maximum frames to retain (`< 0` for unlimited); capping prioritizes
+- `max_frames = 8`: maximum frames to retain (`nothing` for unlimited); capping prioritizes
   the throw site, project/interactive files, depot `dev/` packages, and dependency boundary frames.
 - `root = pwd()`: files under `root` are kept unless excluded by `drop_modules`.
 - `drop_modules = DEFAULT_DROP_MODULES`: module names (`Symbol` or `Module`) to exclude (matches root or leaf module).
