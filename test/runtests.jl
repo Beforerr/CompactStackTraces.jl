@@ -116,7 +116,7 @@ end
             catch_backtrace()
         end
 
-        st = filter_stacktrace(bt; root = dirname(@__DIR__), max_frames = 10)
+        st = filter_stacktrace(bt; max_frames = 10)
         @test st[1].func === :_recurse_throw
         # Boundary frame (throw line) + recursive frames (call line) collapsed into one.
         @test count(f -> f.func === :_recurse_throw, st) == 2
@@ -128,7 +128,7 @@ end
         rendered = format_stacktrace(bt; root = dirname(@__DIR__), max_frames = 5)
         @test occursin("_recurse_throw(n::Int64)", rendered)
         @test occursin("(×5)", rendered)
-        @test occursin("test/runtests.jl", rendered)
+        @test occursin("@ Main test/runtests.jl:", rendered)
 
         # Boundary frame in Base is preserved even though Base is in drop_modules; keep_modules keeps more.
         bt_base = try
@@ -136,9 +136,9 @@ end
         catch
             catch_backtrace()
         end
-        st_base = filter_stacktrace(bt_base; root = dirname(@__DIR__))
-        @test occursin("Base", format_stacktrace(bt_base; root = dirname(@__DIR__)))
-        @test length(filter_stacktrace(bt_base; root = dirname(@__DIR__), keep_modules = (Base,), max_frames = nothing)) > length(st_base)
+        st_base = filter_stacktrace(bt_base)
+        @test occursin("Base", format_stacktrace(bt_base))
+        @test length(filter_stacktrace(bt_base; keep_modules = (Base,), max_frames = nothing)) > length(st_base)
 
         # Module-less frames from stdlib, Compiler, depot/dev'd dropped packages are filtered by path.
         synth = [
@@ -148,7 +148,7 @@ end
             StackTraces.StackFrame(:infer, Symbol("/opt/julia/share/julia/Compiler/src/typeinfer.jl"), 10, nothing, false, false, 0),
             StackTraces.StackFrame(Symbol("macro expansion"), Symbol("~/dev/TestItemRunner.jl/src/TestItemRunner.jl"), 258, nothing, false, true, 0),
         ]
-        filtered = filter_stacktrace(@view(synth[1:end]); root = "/proj")
+        filtered = filter_stacktrace(@view(synth[1:end]))
         @test length(filtered) == 1 && filtered[1].func === :check
 
         bt_bcast = try
@@ -156,10 +156,10 @@ end
         catch
             catch_backtrace()
         end
-        @test occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (), max_frames = nothing))
-        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = Base.Broadcast, max_frames = nothing))
-        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = :Broadcast, max_frames = nothing))
-        @test !occursin("Base", format_stacktrace(bt_bcast; root = dirname(@__DIR__), drop_modules = (Base, Core, Test), max_frames = nothing))
+        @test occursin("Base.Broadcast", format_stacktrace(bt_bcast; drop_modules = (), max_frames = nothing))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; drop_modules = Base.Broadcast, max_frames = nothing))
+        @test !occursin("Base.Broadcast", format_stacktrace(bt_bcast; drop_modules = :Broadcast, max_frames = nothing))
+        @test !occursin("Base", format_stacktrace(bt_bcast; drop_modules = (Base, Core, Test), max_frames = nothing))
 
         # ExceptionStack input (non-empty, empty, and nothing backtrace).
         exst = try
@@ -167,7 +167,7 @@ end
         catch
             Base.current_exceptions()
         end
-        @test filter_stacktrace(exst; root = dirname(@__DIR__))[1].func === :_recurse_throw
+        @test filter_stacktrace(exst)[1].func === :_recurse_throw
         @test isempty(filter_stacktrace(Base.current_exceptions()))
 
         # Priority capping: throw site > project/interactive > depot dev/ > dep boundary > other dep.
@@ -228,32 +228,32 @@ end
         catch e
             e, catch_backtrace()
         end
-        s_short = format_error(ex, bt; root = dirname(@__DIR__))
-        @test sprint(io -> format_error(io, ex, bt; root = dirname(@__DIR__))) == s_short
+        s_short = format_error(ex, bt)
+        @test sprint(io -> format_error(io, ex, bt)) == s_short
         @test occursin("DomainError", s_short)
         @test occursin("_param_throw(v::_BigParam)", s_short)
         @test !occursin("Float64, String", s_short)
 
         # Keyword function and callable struct (functor) demangling in :short mode.
         bt_kw = try _kw_throw(3; scale = 2.0) catch; catch_backtrace() end
-        s_kw = format_stacktrace(bt_kw; root = dirname(@__DIR__), signatures = :short)
+        s_kw = format_stacktrace(bt_kw; signatures = :short)
         @test occursin("_kw_throw(x::Int64; scale::Float64)", s_kw)
         @test !occursin("#_kw_throw#", s_kw)
         @test count("_kw_throw", s_kw) == 1  # kwcall sorter frame dropped
         bt_def = try _def_throw(1) catch; catch_backtrace() end
-        @test !occursin("(×2)", format_stacktrace(bt_def; root = dirname(@__DIR__)))
+        @test !occursin("(×2)", format_stacktrace(bt_def))
 
         bt_fn = try _MyFunctor{Int, String}(1)(2.5) catch; catch_backtrace() end
-        s_fn = format_stacktrace(bt_fn; root = dirname(@__DIR__), signatures = :short)
+        s_fn = format_stacktrace(bt_fn; signatures = :short)
         @test occursin("(::_MyFunctor)(y::Float64)", s_fn)
         @test !occursin("Int64, String", s_fn)
 
-        s_full = format_stacktrace(bt; root = dirname(@__DIR__), signatures = :full)
+        s_full = format_stacktrace(bt; signatures = :full)
         @test occursin("_param_throw", s_full)
         @test occursin("Float64, String", s_full)
         @test !occursin("MethodInstance for ", s_full)
 
-        s_none = format_stacktrace(bt; root = dirname(@__DIR__), signatures = :none)
+        s_none = format_stacktrace(bt; signatures = :none)
         @test occursin("[1] _param_throw @", s_none)
 
         # TaskFailedException embedded stacktrace filtering.
@@ -263,27 +263,27 @@ end
         catch e
             e
         end
-        t_out = format_error(tex; root = dirname(@__DIR__), max_frames = 4)
+        t_out = format_error(tex; max_frames = 4)
         @test occursin("TaskFailedException", t_out)
         @test occursin("nested task error:", t_out)
         @test occursin("_recurse_throw", t_out)
         @test occursin("(×4)", t_out)
 
         # LoadError embedded path contraction and nested TaskFailedException filtering.
-        le = LoadError(joinpath(dirname(@__DIR__), "test", "runtests.jl"), 42, tex)
+        le = LoadError(@__FILE__, 42, tex)
         le_out = format_error(le; root = dirname(@__DIR__))
         @test occursin("LoadError:", le_out)
-        @test occursin("test/runtests.jl:42", le_out)
+        @test occursin("in expression starting at test/runtests.jl:42", le_out)
         @test occursin("_recurse_throw", le_out)
 
         # CompositeException embedded stacktrace filtering.
         cex = CompositeException([tex, ArgumentError("second")])
-        cex_out = format_error(cex; root = dirname(@__DIR__), max_frames = 4)
+        cex_out = format_error(cex; max_frames = 4)
         @test occursin("TaskFailedException", cex_out)
         @test occursin("_recurse_throw", cex_out)
         @test occursin("1 more exception", cex_out)
 
-        @test compact_text(s_short; root = dirname(@__DIR__)) == s_short
+        @test compact_text(s_short) == s_short
     end
 
     @testset "compact_err" begin
@@ -304,7 +304,7 @@ end
         try
             error("inside catch")
         catch
-            compact_err(buf; root = dirname(@__DIR__))
+            compact_err(buf)
         end
         s = String(take!(buf))
         @test occursin("inside catch", s)
@@ -395,7 +395,7 @@ end
             catch_backtrace()
         end
         raw_ansi = sprint(io -> Base.show_backtrace(IOContext(io, :color => true), bt_color))
-        ansi_out = compact_text(raw_ansi; root = dirname(@__DIR__))
+        ansi_out = compact_text(raw_ansi)
         @test !occursin('\e', ansi_out)
         @test occursin("[1] _recurse_throw(n::Int64)", ansi_out)
         @test occursin("hidden)", ansi_out)
@@ -407,7 +407,7 @@ end
         @test !occursin("where", old_short)
         @test occursin("[2] (::_MyFunctor)(y::Float64) @ MyPkg src/a.jl:2 (×5)", old_short)
 
-        old_full = compact_text(old_rep; root = proj_root, signatures = :full)
+        old_full = compact_text(old_rep; signatures = :full)
         @test occursin("where {T<:Real}", old_full)
         @test occursin("_MyFunctor{Int, String}", old_full)
 
