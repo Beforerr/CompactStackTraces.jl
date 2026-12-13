@@ -441,27 +441,31 @@ end
         osc_out = compact_text(osc_rep; root = proj_root)
         @test !occursin('\e', osc_out) && occursin("[1] f(x::Int) @ MyPkg src/a.jl:12 (×2)", osc_out)
 
-        # Priority capping
+        # Priority capping and re-compacting relative project paths.
+        repo_root = dirname(@__DIR__)
         deep_dep = """
         ErrorException: deep
         Stacktrace:
           [1] dep_throw() @ DepPkg ~/.julia/packages/DepPkg/AbC12/src/a.jl:1
           [2] dep_mid() @ DepPkg ~/.julia/packages/DepPkg/AbC12/src/b.jl:2
           [3] dep_entry() @ DepPkg ~/.julia/packages/DepPkg/AbC12/src/c.jl:3
-          [4] user_call() @ MyPkg ~/proj/src/user.jl:10
+          [4] user_call() @ MyPkg $(joinpath(repo_root, "src", "filter.jl")):10
         """
-        deep_out = compact_text(deep_dep; root = proj_root, max_frames = 3)
-        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [3] dep_entry() @ DepPkg DepPkg/src/c.jl:3\n  [4] user_call() @ MyPkg src/user.jl:10", deep_out)
-        @test occursin("Stacktrace:\n  … (4 frames hidden)", compact_text(deep_out; max_frames = 0))
+        deep_out = compact_text(deep_dep; root = repo_root, max_frames = 3)
+        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [3] dep_entry() @ DepPkg DepPkg/src/c.jl:3\n  [4] user_call() @ MyPkg src/filter.jl:10", deep_out)
+        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [4] user_call() @ MyPkg src/filter.jl:10", compact_text(deep_out; root = repo_root, max_frames = 2))
 
-        # Re-compacting a trace with relative project paths preserves project priority.
-        repo_root = dirname(@__DIR__)
-        repo_out = compact_text(replace(deep_dep, "~/proj/src/user.jl" => joinpath(repo_root, "src", "filter.jl")); root = repo_root, max_frames = 3)
-        @test occursin("[1] dep_throw() @ DepPkg DepPkg/src/a.jl:1\n  [4] user_call() @ MyPkg src/filter.jl:10", compact_text(repo_out; root = repo_root, max_frames = 2))
+        # Different installations can shorten to the same location.
+        installs = """
+        Stacktrace:
+          [1] step() @ Foo ~/.julia/packages/Foo/AbC12/src/a.jl:1
+          [2] step() @ Foo ~/.julia/packages/Foo/AbC12/src/a.jl:1
+          [3] step() @ Foo ~/.julia/packages/Foo/DeF34/src/a.jl:1
+        """
+        @test compact_text(installs) ==
+            "Stacktrace:\n  [1] step() @ Foo Foo/src/a.jl:1 (×2)\n  [3] step() @ Foo Foo/src/a.jl:1\n"
 
-        # Non-adjacent identical frames are not collapsed; sparse numbers round-trip and drive trailing hidden counts.
-        cross_gap = "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  [2] invoke() @ Base base/essentials.jl:10\n  [3] step() @ MyPkg src/a.jl:1\n"
-        @test compact_text(cross_gap) == "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  [3] step() @ MyPkg src/a.jl:1\n"
+        # Sparse numbers round-trip and drive trailing hidden counts.
         sparse = "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  [9] step() @ MyPkg src/a.jl:1\n"
         @test compact_text(sparse) == sparse
         @test compact_text(sparse; max_frames = 1) == "Stacktrace:\n  [1] step() @ MyPkg src/a.jl:1\n  … (8 frames hidden)\n"

@@ -24,25 +24,28 @@ end
 _format_hidden_line(prefix, n_hidden) =
     string(prefix, "… (", n_hidden, n_hidden == 1 ? " frame hidden)" : " frames hidden)")
 
+function _frame_parts(frame::StackTraces.StackFrame, cfg, signatures)
+    sig = format_signature(frame; signatures)
+    mod = Base.parentmodule(frame)
+    file = _compact_path(string(frame.file), cfg)
+    loc = frame.line > 0 ? string(file, ":", frame.line) : file
+    return sig, mod === nothing ? "" : string(mod), loc
+end
+
+function _render_trace(emit, runs, total, prefix, cfg, opts)
+    width = isempty(runs) ? 0 : ndigits(runs[end].num) + 2
+    for run in runs
+        sig, mod, loc = _frame_parts(run.frame, cfg, opts.signatures)
+        emit(_format_frame_line(prefix, run.num, sig, mod, loc, run.frame.inlined, run.count, width))
+    end
+    last_visible = isempty(runs) ? 0 : runs[end].end_num
+    total > last_visible && emit(_format_hidden_line(prefix, total - last_visible))
+    return nothing
+end
+
 function _write_stacktrace(@nospecialize(io), st, cfg, opts)
     kept, total = _filter_frames(st, cfg, opts)
-    idx_width = isempty(kept) ? 0 : ndigits(kept[end][2]) + 2
-    last_visible = 0
-
-    for (frame, orig_idx, cnt) in kept
-        sig = format_signature(frame; signatures = opts.signatures)
-        m = Base.parentmodule(frame)
-        mod_str = m === nothing ? "" : string(m)
-        loc = _compact_path(string(frame.file), cfg)
-        line_str = frame.line > 0 ? string(loc, ":", frame.line) : loc
-        println(io, _format_frame_line("  ", orig_idx, sig, mod_str, line_str, frame.inlined, cnt, idx_width))
-        last_visible = orig_idx + cnt - 1
-    end
-
-    if total > last_visible
-        println(io, _format_hidden_line("  ", total - last_visible))
-    end
-    return nothing
+    return _render_trace(line -> println(io, line), kept, total, "  ", cfg, opts)
 end
 
 """

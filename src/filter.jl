@@ -113,13 +113,13 @@ function _frame_priority(file, cfg)
     return _Other
 end
 
-function _should_keep_frame(file, mod, is_project, cfg, opts, loc = nothing)
+function _should_keep_frame(file, mod, is_project, cfg, opts)
     if mod isa Module
         mod_name = nameof(mod)
         root_mod = nameof(Base.moduleroot(mod))
     elseif mod === nothing
         mod_name = nothing
-        loc === nothing && (loc = _compact_path(file, cfg))
+        loc = _compact_path(file, cfg)
         root_mod = _infer_root_mod_from_path(loc, file, cfg)
     else
         parts = split(mod, '.')
@@ -167,33 +167,48 @@ function _cap_kept_frames!(kept, priority, max_frames)
     keepat!(kept, selected)
 end
 
-function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg::_PathConfig, opts::_Options)
-    # Normalize frames as Julia's own `Stacktrace:` display does
-    frames = Vector{Tuple{StackTraces.StackFrame, Int}}(Base.process_backtrace(Base.scrub_repl_backtrace(st)))
-    kept = Tuple{StackTraces.StackFrame, Int, Int}[]
-    kept_prio = _FramePriority[]
+struct _FrameRun{T}
+    frame::T
+    num::Int
+    count::Int
+    # A member of a repeated multi-frame cycle spans the entire cycle.
+    end_num::Int
+end
+
+_is_cycle(run) = run.end_num != run.num + run.count - 1
+_frame_module(frame::StackTraces.StackFrame) = Base.parentmodule(frame)
+
+function _filter_frames(st::Vector{StackTraces.StackFrame}, cfg, opts)
+    runs = _FrameRun{StackTraces.StackFrame}[]
     total = 0
-    for (frame, cnt) in frames
-        idx = total + 1
-        total += cnt
-        file = string(frame.file)
+    for entry in Base.process_backtrace(Base.scrub_repl_backtrace(st))
+        frame, count = entry::Tuple{StackTraces.StackFrame, Int}
+        push!(runs, _FrameRun(frame, total + 1, count, total + count))
+        total += count
+    end
+    return _select_frames(runs, cfg, opts), total
+end
+
+function _select_frames(runs, cfg, opts)
+    kept = similar(runs, 0)
+    priorities = _FramePriority[]
+    for run in runs
+        file = string(run.frame.file)
         priority = _frame_priority(file, cfg)
-        if idx > 1 && !_should_keep_frame(file, Base.parentmodule(frame), priority == _Project, cfg, opts)
-            continue
-        end
         if !isempty(kept)
-            prev, start, count = kept[end]
-            if start + count == idx && _same_frame(prev, frame)
-                kept[end] = (prev, start, count + cnt)
+            _should_keep_frame(file, _frame_module(run.frame), priority == _Project, cfg, opts) || continue
+            prev = kept[end]
+            if prev.end_num + 1 == run.num && !_is_cycle(prev) && !_is_cycle(run) &&
+                    _same_frame(prev.frame, run.frame)
+                kept[end] = _FrameRun(prev.frame, prev.num, prev.count + run.count, run.end_num)
                 continue
             end
         end
-        push!(kept, (frame, idx, cnt))
-        push!(kept_prio, priority)
+        push!(kept, run)
+        push!(priorities, priority)
     end
-
-    _cap_kept_frames!(kept, kept_prio, opts.max_frames)
-    return kept, total
+    _cap_kept_frames!(kept, priorities, opts.max_frames)
+    return kept
 end
 
 function filter_stacktrace(@nospecialize(bt); kwargs...)
@@ -201,5 +216,5 @@ function filter_stacktrace(@nospecialize(bt); kwargs...)
     opts, root = _options(kwargs, "filter_stacktrace")
     cfg = _norm_path_config(root, homedir())
     kept, _ = _filter_frames(_to_stacktrace(bt), cfg, opts)
-    return [f for (f, _, _) in kept]
+    return [run.frame for run in kept]
 end
